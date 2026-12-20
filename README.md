@@ -1,64 +1,41 @@
-# <img src="docs/icon.svg" width="40" height="40" align="absmiddle" alt=""> Joyride
+# Freeride
 
-An experimental port of OpenAI's Skydive to Android. **[Install Here](https://github.com/fundotinc/joyride/releases/latest)**
+Control your Android phone by voice with Gemini, Gemini Live, OpenRouter or Groq. Ask a question about the screen, or let Freeride tap, scroll and type in apps for you. You supply your own provider API key.
 
-Joyride requires access to OpenAI’s Skydive, which is currently available to **ChatGPT Pro** users in supported regions outside the EU, Switzerland and the UK. See the [OpenAI announcement](https://openai.com/index/meet-skydive/) for full eligibility criteria.
+**[Download the latest APK](https://github.com/karanmarathe07/Joyride-As-Freeride/releases/latest/download/freeride.apk)** · [Release notes and SHA-256 checksum](https://github.com/karanmarathe07/Joyride-As-Freeride/releases/latest) · [Report an issue](https://github.com/karanmarathe07/Joyride-As-Freeride/issues)
 
-You’ll also need an ARM64 phone running **Android 13 or later**.
+## Get started
 
-[![Discord](https://img.shields.io/discord/1544483755685585028?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/qYBbGmwBhr)
+You need an ARM64 Android phone running Android 11 or later and an internet connection. Provider quotas and charges may apply.
 
-https://github.com/user-attachments/assets/b813320c-8d24-4f45-96f4-c1636f3f0c61
+1. Install `freeride.apk` and open **Joyride Free**, the current Android name for Freeride.
+2. Under **Model**, choose a provider and model. Use **Get a free key** to open the provider’s key page, paste your key and tap **Save settings**.
+3. Tap **Open Accessibility settings** and enable **Joyride Free Controls**. This lets the app read screen content and perform gestures.
+4. For a first test, select **Answer questions only (do not touch the phone)** and save. Tap **Start with voice**, approve the microphone, notification and screen sharing prompts, then ask “What’s on my screen?”
+5. To try an action, turn off question-only mode, save and start a new session. Try “Open Settings and find Display.” Tap **Stop** to end a session.
 
-[Install the latest APK](https://github.com/fundotinc/joyride/releases/latest)
+## What your provider receives
 
-## How to use
+During a session, your chosen provider receives screen content and your spoken request. Gemini Live streams screen frames, microphone audio and tool results to Google and plays spoken replies. Close sensitive content before starting, including in question-only mode.
 
-1. Unpack the Joyride package.
-2. Sign in with ChatGPT.
-3. Tap **Enable app access**, then turn on [**Joyride Controls**](docs/controls.jpg) in Android’s Accessibility settings.
-4. Tap **Start**.
+The APK uses manual voice activation. The optional **Hey Joyride** wake word requires a custom Android Porcupine model at `app/src/main/assets/wake/hey_joyride_android.ppn` before building and a Picovoice AccessKey entered under **Wake word**. Neither is included in the published APK.
 
-On Samsung Galaxy, go to **Accessibility → Installed apps → Joyride Controls** and turn on the top switch.
+## Build Freeride
 
-To launch from Quick Settings, open the **•••** menu, choose **Add to Quick Settings**, and confirm. Tap the Joyride tile to start a session. When it shows **Active**, tap it again to stop sharing.
-
-To add a home screen widget, open the **•••** menu and choose [**Add Widget to Home**](docs/widget.png). Tap Joy in the widget to start a session. The widget stays empty until the session ends and Joy returns.
-
-During a session, Joyride shares your screen and microphone audio with OpenAI. Return to Joyride and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
-
-## Develop
-
-Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAVA_HOME` and `ANDROID_HOME`.
-
-For a debug build, run `./gradlew assembleDebug` and install `app/build/outputs/apk/debug/app-debug.apk`.
-Look for **Joyride Dev** and **Joyride Controls (Dev)** when testing alongside the release app.
+Use JDK 21, Android SDK 37 and Android Build Tools 37.0.0. Set `JAVA_HOME` and `ANDROID_HOME`. On Windows, replace `./gradlew` with `.\gradlew.bat`.
 
 ```sh
-./gradlew testDebugUnitTest lintRelease
-node --test tests/*.test.mjs
-./gradlew connectedDebugAndroidTest  # Set ANDROID_SERIAL first
+git clone https://github.com/karanmarathe07/Joyride-As-Freeride.git
+cd Joyride-As-Freeride
+./gradlew :freeride:testDebugUnitTest :freeride:assembleDebug
 ```
 
-The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account.
+Install `freeride/build/outputs/apk/debug/freeride-debug.apk` for local testing. The debug package has a separate application ID and can coexist with the release.
 
-### Optional “Hey Joyride” wake word
+For a release, run `./gradlew :freeride:assembleRelease` and sign the unsigned APK in `freeride/build/outputs/apk/release/` with Android SDK Build Tools. Keep the same signing key for updates.
 
-The home screen has an opt-in **Listen for Hey Joyride** switch backed by
-Picovoice Porcupine. It needs a local Picovoice AccessKey (`picovoice.accessKey`
-in `local.properties` or `PICOVOICE_ACCESS_KEY`) and a custom Android `.ppn`
-model at `app/src/main/assets/wake/hey_joyride_android.ppn`. Neither is stored in
-Git. Without them the app builds normally and manual Start, the Quick Settings
-tile and the widget keep working; the switch shows what is missing. See
-[docs/wake-word.md](docs/wake-word.md) for setup, permissions, microphone
-handoff and phone checks.
+## Project history
 
-## Release
+Freeride lives in [freeride/](freeride/). The original Joyride client remains in [app/](app/) and uses a separate build and release process.
 
-Bump `versionCode` and `versionName` in `app/build.gradle.kts`. Point `SKYDROID_KEY_DIR` (default `~/.local/share/skydroid`) at the original `release.p12` (alias `skydroid`) and its one-line `password` file.
-
-Run `./scripts/release.sh` to test, sign, and verify. Attach `joyride.apk` and `joyride.apk.sha256` from `app/build/outputs/apk/release/` to a private GitHub Release.
-
----
-
-[MIT License](LICENSE). Made by [fun.inc](https://fun.inc/). Not affiliated with OpenAI.
+Based on Joyride by Thomas Dimson and contributors. Distributed under the [MIT License](LICENSE).

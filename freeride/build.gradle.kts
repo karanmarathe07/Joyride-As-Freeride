@@ -34,7 +34,11 @@ android {
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            // Never distribute the developer's local wake-word credential.
+            buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"\"")
+        }
     }
 }
 
