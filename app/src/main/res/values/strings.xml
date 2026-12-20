@@ -1,0 +1,67 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name" translatable="false">Joyride</string>
+    <string name="skydive_access_title">Skydive isn\'t available on your account</string>
+    <string name="skydive_access_detail">Skydive is available with ChatGPT Pro in supported regions outside the EU, Switzerland and the UK. <a href="https://openai.com/index/meet-skydive/">Learn&#160;more</a></string>
+    <string name="switch_account">Switch account or workspace</string>
+    <string name="controls_name">Joyride Controls</string>
+    <string name="controls_wait">Connecting to Joyride Controls…</string>
+    <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
+    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
+    <string name="more_options">More options</string>
+    <string name="replay_setup">Replay setup</string>
+    <string name="sign_out">Sign out</string>
+    <string name="widget_name">Start Joyride</string>
+    <string name="widget_description">Start a voice session with Joy.</string>
+    <string name="add_widget">Add Widget to Home</string>
+    <string name="add_tile">Add to Quick Settings</string>
+    <string name="tile_active">Active</string>
+    <string name="tile_inactive">Inactive</string>
+    <string name="tile_already_added">Joyride is already in Quick Settings.</string>
+    <string name="manual_tile">Open Quick Settings, tap Edit, and add Joyride.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Joyride → Start Joyride.</string>
+    <!-- The animation paints each dot independently. -->
+    <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
+    <string name="listening">Listening</string>
+    <string name="voice_greeting">"Let's ride!"</string>
+    <string name="working">Working</string>
+    <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
+    <string name="meet_joy">Open the foil pouch to meet Joy</string>
+    <string name="greeting">"Hi, I'm Joy."</string>
+    <string name="sharing_notice">While in use, Joyride shares microphone and screen input with ChatGPT.</string>
+    <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
+    <string name="access_help_title">Did Android block Joyride?</string>
+    <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
+    <string name="open_app_info">Open App info</string>
+    <string name="retry_title">Back to Accessibility</string>
+    <string name="retry_help">Tap <b>^1</b>, then turn on\n<b>Use ^1</b>.</string>
+    <string name="still_blocked">Still blocked?</string>
+    <string name="open_accessibility">Open Accessibility</string>
+    <string name="start_voice">Start Joyride with voice</string>
+    <string name="stop_session">Stop Joyride</string>
+    <string name="session_active">Joyride is active</string>
+    <string name="sign_in_channel">Sign-in</string>
+    <string name="signing_in">Signing in to ChatGPT…</string>
+    <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
+    <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
+    <string name="pill_timeout">Max session length hit</string>
+    <string name="wake_toggle">Listen for Hey Joyride</string>
+    <string name="wake_channel_listening">Wake word listener</string>
+    <string name="wake_channel_start">Wake word</string>
+    <string name="wake_listening_title">Listening for Hey Joyride</string>
+    <string name="wake_listening_text">Say “Hey Joyride” to start a session.</string>
+    <string name="wake_stop_listening">Stop listening</string>
+    <string name="wake_start_title">Start Joyride</string>
+    <string name="wake_start_text">“Hey Joyride” heard. Tap to start a session.</string>
+    <string name="wake_status_listening">Listening. Say “Hey Joyride.”</string>
+    <string name="wake_status_starting">Starting listener…</string>
+    <string name="wake_status_session">Listening resumes when the session ends.</string>
+    <string name="wake_status_prompt">Tap the notification or Start to begin.</string>
+    <string name="wake_status_resume">Open Joyride to resume listening for Hey Joyride.</string>
+    <string name="wake_permission_needed">Allow microphone and notification access to listen for Hey Joyride.</string>
+    <string name="wake_permission_microphone">Microphone permission is denied. Allow it to listen for Hey Joyride.</string>
+    <string name="wake_permission_notifications">Notification permission is denied. Joyride needs it to show the listening and Start prompts.</string>
+    <string name="wake_failed">Couldn’t start listening. Check the Picovoice setup in docs/wake-word.md and try again.</string>
+    <string name="wake_setup_key">Hey Joyride isn’t set up. Add picovoice.accessKey to local.properties (or PICOVOICE_ACCESS_KEY) and rebuild. See docs/wake-word.md.</string>
+    <string name="wake_setup_model">The Hey Joyride model is missing. Download the Android “Hey Joyride” .ppn from Picovoice Console to app/src/main/assets/wake/hey_joyride_android.ppn and rebuild. See docs/wake-word.md.</string>
+</resources>

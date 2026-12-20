@@ -1,0 +1,92 @@
+package inc.`fun`.joyride.agent
+
+import android.content.Context
+
+data class Provider(
+    val id: String,
+    val label: String,
+    val defaultModel: String,
+    val models: List<String>,
+    val keyUrl: String,
+    val keyHint: String,
+)
+
+object Providers {
+    const val GEMINI_LIVE_ID = "gemini_live"
+    val GEMINI = Provider(
+        "gemini", "Google Gemini", "gemini-3.8-flash",
+        listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.6-flash"),
+        "https://aistudio.google.com/apikey", "Paste your Gemini API key",
+    )
+    val GEMINI_LIVE = Provider(
+        GEMINI_LIVE_ID, "Google Gemini Live (streaming)", "gemini-3.1-flash-live-preview",
+        listOf("gemini-3.1-flash-live-preview"),
+        "https://aistudio.google.com/apikey", "Paste your Gemini API key",
+    )
+    val OPENROUTER = Provider(
+        "openrouter", "OpenRouter (free models)", "google/gemma-4-31b-it:free",
+        listOf("google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "z-ai/glm-5.3:free", "openrouter/free"),
+        "https://openrouter.ai/keys", "Paste your OpenRouter API key",
+    )
+    val GROQ = Provider(
+        "groq", "Groq", "qwen/qwen3.8-27b",
+        listOf("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+        "https://console.groq.com/keys", "Paste your Groq API key",
+    )
+    val all = listOf(GEMINI, GEMINI_LIVE, OPENROUTER, GROQ)
+    fun byId(id: String?): Provider = all.firstOrNull { it.id == id } ?: GEMINI
+
+    /** Live-only Gemini models (for example gemini-4-live) work only over the Live WebSocket. */
+    fun isLiveModel(model: String): Boolean {
+        val name = model.trim().lowercase()
+        return name.endsWith("-live") || name.contains("-live-")
+    }
+
+    /** True when the chosen provider and model must use the Gemini Live WebSocket engine. */
+    fun usesGeminiLive(context: Context): Boolean {
+        val p = AgentSettings.provider(context)
+        if (p.id == GEMINI_LIVE_ID) return true
+        return p.id == "gemini" && isLiveModel(AgentSettings.model(context, p.id))
+    }
+}
+
+/** Settings are stored in the app's private preferences only. Keys are never logged. */
+object AgentSettings {
+    private const val PREFS = "settings"
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun provider(context: Context): Provider = Providers.byId(prefs(context).getString("provider", null))
+    fun setProvider(context: Context, id: String) =
+        prefs(context).edit().putString("provider", id).apply()
+
+    fun apiKey(context: Context, providerId: String): String {
+        val own = prefs(context).getString("key_$providerId", "").orEmpty().trim()
+        if (own.isNotBlank()) return own
+        // Gemini Live uses the same Google AI key as the Gemini REST provider.
+        if (providerId == Providers.GEMINI_LIVE_ID)
+            return prefs(context).getString("key_gemini", "").orEmpty().trim()
+        return ""
+    }
+    fun setApiKey(context: Context, providerId: String, value: String) =
+        prefs(context).edit().putString("key_$providerId", value.trim()).apply()
+
+    fun model(context: Context, providerId: String): String {
+        val saved = prefs(context).getString("model_$providerId", "").orEmpty().trim()
+        return saved.ifBlank { Providers.byId(providerId).defaultModel }
+    }
+    fun setModel(context: Context, providerId: String, value: String) =
+        prefs(context).edit().putString("model_$providerId", value.trim()).apply()
+
+    fun answerOnly(context: Context): Boolean = prefs(context).getBoolean("answer_only", false)
+    fun setAnswerOnly(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("answer_only", value).apply()
+
+    fun setPicovoiceKey(context: Context, value: String) =
+        prefs(context).edit().putString("picovoice_key", value.trim()).apply()
+
+    fun problem(context: Context): String? {
+        val p = provider(context)
+        if (apiKey(context, p.id).isBlank()) return "Add your ${p.label} API key in the settings below."
+        return null
+    }
+}

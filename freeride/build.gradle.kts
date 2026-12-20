@@ -1,0 +1,49 @@
+import java.util.Properties
+
+plugins { id("com.android.application") }
+
+android {
+    namespace = "inc.fun.joyride"
+    compileSdk = 37
+    dependenciesInfo { includeInApk = false }
+    buildFeatures { buildConfig = true }
+    defaultConfig {
+        applicationId = "inc.fun.joyride.free"
+        minSdk = 30
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+        ndk { abiFilters += "arm64-v8a" }
+        // Optional Picovoice AccessKey for the wake word. The app settings can also hold it.
+        val local = Properties().also { props ->
+            val file = rootProject.file("local.properties")
+            if (file.isFile) file.inputStream().use(props::load)
+        }
+        val accessKey = System.getenv("PICOVOICE_ACCESS_KEY")?.takeIf { it.isNotBlank() }
+            ?: local.getProperty("picovoice.accessKey")?.takeIf { it.isNotBlank() } ?: ""
+        buildConfigField("String", "PICOVOICE_ACCESS_KEY",
+            "\"" + accessKey.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
+    }
+    sourceSets.named("main") {
+        // Reuse the Hey Joyride model saved for the original Joyride app.
+        assets.directories.add("../app/src/main/assets")
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildTypes {
+        debug { applicationIdSuffix = ".debug" }
+        release { isMinifyEnabled = false }
+    }
+}
+
+dependencies {
+    implementation("androidx.activity:activity:1.13.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("ai.picovoice:porcupine-android:4.0.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
+}

@@ -1,0 +1,282 @@
+package inc.`fun`.joyride.agent
+
+import android.os.SystemClock
+import android.util.Base64
+import inc.`fun`.joyride.agent.engine.ActionParser
+import inc.`fun`.joyride.agent.engine.AgentPhase
+import inc.`fun`.joyride.agent.engine.AgentUi
+import inc.`fun`.joyride.agent.engine.ParseResult
+import inc.`fun`.joyride.agent.engine.SessionEnv
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.ArrayDeque
+
+/**
+ * REST/one-shot voice command loop for non-Live providers (Gemini REST, OpenRouter, Groq).
+ *
+ * Keeps the existing provider clients and JSON reply contract, but executes every action on the
+ * same shared runtime as the Gemini Live engine: structured accessibility snapshots with element
+ * ids, stale-version rejection, local safety confirmation, event-driven verification and bounded
+ * task memory. No fixed per-action sleeps are used.
+ */
+internal class AgentEngine(private val env: SessionEnv) {
+    private val context = env.context
+    private val ui: AgentUi = env.ui
+    private val actionLog = ArrayDeque<String>()
+
+    suspend fun run() {
+        val provider = AgentSettings.provider(context)
+        val key = AgentSettings.apiKey(context, provider.id)
+        val model = AgentSettings.model(context, provider.id)
+        if (key.isBlank()) {
+            ui.fail("Add your ${provider.label} API key in Joyride Free settings, then try again.")
+            return
+        }
+        val answerOnly = env.answerOnly
+
+        ui.phase("Listening for your command…")
+        emit(AgentPhase.LISTENING, "Listening for your command", "Listening")
+        val wav = try {
+            VoiceRecorder.record()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ui.fail(e.message ?: "I didn't hear a command. Tap Start and speak.")
+            return
+        }
+        ui.phase("Understanding your command…")
+        emit(AgentPhase.OBSERVING, "Understanding your command", "Understanding")
+        val task = try {
+            withContext(Dispatchers.IO) { ModelClient.transcribe(provider, key, model, wav) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ui.fail((e as? ModelException)?.message ?: "Couldn't transcribe your voice command.")
+            return
+        }
+        if (task.isBlank()) {
+            ui.fail("I didn't catch that. Tap Start and speak again.")
+            return
+        }
+        env.memory.setObjective(task)
+        ui.announce("“${task.take(120)}”")
+
+        val startedAt = SystemClock.elapsedRealtime()
+        var turns = 0
+        var lastSay: String? = null
+        var notifyExit = false
+
+        while (currentCoroutineContext().isActive && turns < 24) {
+            val now = SystemClock.elapsedRealtime()
+            val budget = env.memory.checkBudget(now, mutating = false)
+            if (!budget.allowed) {
+                finishWithMessage(budget.message)
+                return
+            }
+            if (now - startedAt > 150_000L) {
+                finishWithMessage(lastSay ?: "Stopped after the session time limit.")
+                return
+            }
+            turns++
+
+            // Wait briefly for any frame, then capture a fresh structured snapshot of the screen.
+            var waited = 0
+            while (env.capture.latest() == null && waited < 30) {
+                delay(100)
+                waited++
+            }
+            if (env.capture.latest() == null) {
+                ui.fail("Screen capture is not ready. Try again.")
+                return
+            }
+            ui.phase(if (turns == 1) "Looking at the screen…" else "Thinking… step $turns")
+            emit(
+                if (turns == 1) AgentPhase.OBSERVING else AgentPhase.THINKING,
+                if (turns == 1) "Looking at the screen" else "Step $turns",
+                if (turns == 1) "Observing" else "Thinking",
+            )
+            val state = env.runtime.capture(includeOcr = null, reason = "rest_prompt")
+            val snapshot = state.snapshot
+            env.memory.noteApp(snapshot.packageName, snapshot.appLabel)
+            val frame = env.capture.latest() ?: state.frame
+            val useImage = frame != null && provider.id != "groq"
+            val messages = buildMessages(task, answerOnly, provider, state.snapshot.promptText(32, state.profileHints), frame.takeIf { useImage })
+
+            val reply = try {
+                withContext(Dispatchers.IO) { ModelClient.chat(provider, key, model, messages) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ModelException) {
+                // Some free models are text-only or reject images. Retry once with screen text.
+                if (useImage && e.status in listOf(400, 415, 422)) {
+                    try {
+                        val textOnly = buildMessages(task, answerOnly, provider, snapshot.promptText(32, state.profileHints), null)
+                        withContext(Dispatchers.IO) { ModelClient.chat(provider, key, model, textOnly) }
+                    } catch (e2: CancellationException) {
+                        throw e2
+                    } catch (e2: Exception) {
+                        ui.fail((e2 as? ModelException)?.message ?: e2.message ?: "Model request failed.")
+                        return
+                    }
+                } else {
+                    ui.fail(e.message ?: "Model request failed.")
+                    return
+                }
+            } catch (e: Exception) {
+                ui.fail(e.message ?: "Model request failed. Check your connection and try again.")
+                return
+            }
+
+            val (say, actions) = parseAgentReply(reply)
+            if (say.isNotBlank()) {
+                lastSay = say
+                ui.announce(say)
+            }
+            if (actions.length() == 0) {
+                val answer = say.ifBlank { lastSay ?: "Done." }
+                env.memory.startNextTask(answer)
+                ui.phase("Done. Waiting for the next command")
+                env.memory.startNextTask(answer)
+                continue
+            }
+
+            var blocked = false
+            var finishedByAction = false
+            var interrupted = false
+            var hardFailure: String? = null
+            for (i in 0 until minOf(actions.length(), 12)) {
+                val action = actions.optJSONObject(i) ?: continue
+                val parsed = ActionParser.parseJsonAction(action)
+                val outcome = when (parsed) {
+                    is ParseResult.Error -> {
+                        env.memory.recordRejected("invalid", "Invalid action", "invalid_arguments", parsed.message)
+                        actionLog.addLast("${describeAgentAction(action)} -> invalid (${parsed.message.take(80)})")
+                        trimLog()
+                        continue
+                    }
+                    is ParseResult.Ok -> env.executor.execute(parsed.action)
+                }
+                val result = outcome.result
+                env.memory.noteApp(outcome.state.snapshot.packageName, outcome.state.snapshot.appLabel)
+                actionLog.addLast(
+                    "${describeAgentAction(action)} -> ${result.status} (${result.message.take(90)})",
+                )
+                trimLog()
+                if (result.status == "answer_only") {
+                    blocked = true
+                    break
+                }
+                if (result.finish) {
+                    finishedByAction = true
+                    break
+                }
+                if (result.interrupted) {
+                    interrupted = true
+                    break
+                }
+                if (result.failure) {
+                    hardFailure = result.message
+                    break
+                }
+            }
+            if (blocked) {
+                ui.fail("Answer-only mode is on. Turn it off to let Joyride Free touch the phone.")
+                return
+            }
+            if (interrupted) {
+                ui.toast("Stopped.")
+                finishWithMessage(null)
+                return
+            }
+            if (hardFailure != null) {
+                finishWithMessage(hardFailure)
+                return
+            }
+            if (finishedByAction || env.memory.finished) {
+                val summary = env.memory.finishSummary.ifBlank { say.ifBlank { lastSay ?: "Done." } }
+                if (say.isBlank()) ui.announce(summary.take(240))
+                emit(AgentPhase.DONE, summary, "Done")
+                ui.phase("Done. Waiting for the next command")
+                env.memory.startNextTask(summary)
+                continue
+            }
+            // Send the next turn promptly: tool results are already reflected in the fresh screen
+            // snapshot and task memory on the next model call (no artificial delay).
+        }
+        finishWithMessage(lastSay ?: "Stopped after too many steps.")
+    }
+
+    private fun trimLog() {
+        while (actionLog.size > 16) actionLog.removeFirst()
+    }
+
+    private fun emit(phase: AgentPhase, detail: String, title: String = "") {
+        runCatching {
+            ui.onProgress(
+                env.memory.toProgress(
+                    phase = phase,
+                    title = title.ifBlank { env.memory.objective.take(80) },
+                    detail = detail.take(140),
+                    providerLabel = env.providerLabel,
+                    live = false,
+                ),
+            )
+        }
+    }
+
+    private suspend fun finishWithMessage(message: String?, toast: String? = null) {
+        if (!env.memory.finished && !message.isNullOrBlank()) env.memory.startNextTask(message)
+        emit(AgentPhase.DONE, message.orEmpty(), "Done")
+        if (!toast.isNullOrBlank()) ui.toast(toast)
+        else if (!message.isNullOrBlank()) ui.toast(message)
+        ui.phase("Answer shown. Ending…")
+        delay(1200)
+        ui.endSession(null)
+    }
+
+    private fun buildMessages(
+        task: String,
+        answerOnly: Boolean,
+        provider: Provider,
+        screenText: String,
+        frame: Frame?,
+    ): JSONArray {
+        val messages = JSONArray()
+        messages.put(
+            JSONObject().put("role", "system").put("content", agentSystemPrompt(answerOnly, env.installedApps)),
+        )
+        val text = buildString {
+            append("User command: ").append(task).append("\n")
+            append("Current screen state (fresh accessibility snapshot):\n")
+            append(screenText).append("\n")
+            val context = env.memory.contextSummary(1200)
+            if (context.isNotBlank()) append("\nTask memory:\n").append(context).append("\n")
+            if (actionLog.isNotEmpty()) {
+                append("\nActions already tried:\n")
+                for (entry in actionLog) append("- ").append(entry).append("\n")
+            }
+            if (frame != null) {
+                append("\nThe attached image is the current phone screen. Prefer element ids and screen_version from the snapshot above; use the 0-1000 coordinate grid only as a fallback.\n")
+            } else {
+                append("\nUse the snapshot above as the source of truth; no image is attached for this provider.\n")
+            }
+            append("Return only the JSON object.")
+        }
+        val parts = JSONArray().put(JSONObject().put("type", "text").put("text", text))
+        if (frame != null) {
+            val b64 = Base64.encodeToString(frame.jpeg, Base64.NO_WRAP)
+            parts.put(
+                JSONObject().put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")),
+            )
+        }
+        messages.put(JSONObject().put("role", "user").put("content", parts))
+        return messages
+    }
+}
