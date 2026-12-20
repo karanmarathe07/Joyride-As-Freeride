@@ -54,6 +54,7 @@ object VoiceRecorder {
                     sum += value * value
                     if (abs(value) > peak) peak = abs(value)
                 }
+                inc.`fun`.joyride.art.VoiceLevel.sample(peak.toInt())
                 val voiced = sqrt(sum / read) > SPEECH_RMS || peak > 3000.0
                 if (speechAt == 0L) {
                     if (voiced) {

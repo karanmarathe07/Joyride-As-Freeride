@@ -1,0 +1,443 @@
+package inc.`fun`.joyride
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
+import android.widget.*
+import androidx.activity.OnBackPressedCallback
+import inc.`fun`.joyride.agent.*
+import inc.`fun`.joyride.agent.engine.AgentPhase
+import inc.`fun`.joyride.art.*
+import inc.`fun`.joyride.wake.WakeConfig
+import inc.`fun`.joyride.wake.WakeEngine
+
+private enum class Page(val title: String) {
+    WELCOME("Welcome"), PROVIDER("AI provider"), MODEL("Model settings"),
+    ACCESS("App permissions"), READY("You’re ready!"), HOME("Freeride"),
+    WAKE("Voice & wake word"), PRIVACY("Privacy & safety"), ABOUT("About Freeride")
+}
+
+internal class FreerideUi(
+    private val host: MainActivity,
+    private val openUrl: (String) -> Unit,
+    private val access: () -> Unit,
+    private val toggle: (Boolean) -> Unit,
+    private val refresh: () -> Unit,
+    private val start: () -> Unit
+) {
+    private val prefs = host.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val root = FrameLayout(host)
+    private val repo = "https://github.com/karanmarathe07/Joyride-As-Freeride"
+    private val muted = 0xffa1a1a6.toInt()
+    private val ink = 0xffe6e6e6.toInt()
+    private val accent = 0xff67b3ff.toInt()
+    private var page = Page.HOME
+    private var setup = false
+    private var enabled = false
+    private var provider = AgentSettings.provider(host)
+
+    private var wakeKey: EditText? = null
+    private var update: (Boolean, Boolean, String) -> Unit = { _, _, _ -> }
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            when {
+                page == Page.MODEL && (setup || fromProviders) -> show(Page.PROVIDER)
+                !setup -> home()
+                page == Page.PROVIDER -> show(Page.WELCOME)
+                page == Page.ACCESS -> show(Page.MODEL)
+                page == Page.READY -> finishSetup()
+                else -> host.finish()
+            }
+        }
+    }
+    private var fromProviders = false
+
+    fun attach(state: Bundle?, running: Boolean) {
+        host.onBackPressedDispatcher.addCallback(host, back)
+        root.setBackgroundColor(Color.BLACK)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val safe = insets.getInsets(WindowInsets.Type.systemBars() or
+                WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            val pad = ((host.windowManager.currentWindowMetrics.bounds.width() -
+                safe.left - safe.right - host.dp(520)) / 2).coerceAtLeast(0)
+            v.setPadding(safe.left + pad, safe.top, safe.right + pad, safe.bottom)
+            insets
+        }
+        host.setContentView(root)
+        setup = !running && !prefs.getBoolean("setup_complete", false) &&
+            !prefs.contains("provider") && Providers.all.none { AgentSettings.apiKey(host, it.id).isNotBlank() }
+        if (!running && state != null) {
+            setup = state.getBoolean("setup", setup)
+            provider = Providers.byId(state.getString("provider"))
+            fromProviders = state.getBoolean("fromProviders")
+        }
+        val restored = state?.getString("page")?.let { Page.valueOf(it) }
+        show(when {
+            running -> Page.HOME
+            restored != null -> restored
+            setup -> Page.WELCOME
+            else -> Page.HOME
+        })
+    }
+
+    fun save(out: Bundle) {
+        out.putString("page", page.name)
+        out.putString("provider", provider.id)
+        out.putBoolean("setup", setup)
+        out.putBoolean("fromProviders", fromProviders)
+    }
+
+    fun render(live: Boolean, pending: Boolean, controls: Boolean, message: String) {
+        enabled = controls
+        update(live, pending, message)
+    }
+
+    fun home() {
+        if (page != Page.HOME) show(Page.HOME)
+    }
+
+    fun editModel() {
+        provider = AgentSettings.provider(host)
+        fromProviders = false
+        show(Page.MODEL)
+    }
+
+    fun saveWakeKey() {
+        wakeKey?.let { AgentSettings.setPicovoiceKey(host, it.text.toString()) }
+    }
+
+    private fun finishSetup() {
+        prefs.edit().putBoolean("setup_complete", true).apply()
+        setup = false
+        home()
+    }
+
+    private fun label(value: String, size: Int = 15, color: Int = muted) = TextView(host).apply {
+        text = value
+        textSize = size.toFloat()
+        setTextColor(color)
+        gravity = Gravity.CENTER
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 500, false)
+        setLineSpacing(host.dp(3).toFloat(), 1f)
+        includeFontPadding = false
+    }
+
+    private fun column() = LinearLayout(host).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+    }
+
+    private fun LinearLayout.put(view: View, gap: Int = 12, widthDp: Int = -1, heightDp: Int = -2) {
+        fun units(n: Int) = if (n < 0) n else host.dp(n)
+        addView(view, LinearLayout.LayoutParams(units(widthDp), units(heightDp)).apply {
+            topMargin = host.dp(gap)
+        })
+    }
+
+    private fun LinearLayout.space() = addView(Space(host), LinearLayout.LayoutParams(1, 0, 1f))
+
+    private fun field(hintText: String, value: String, secret: Boolean = true) = EditText(host).apply {
+        hint = hintText
+        contentDescription = hintText
+        textSize = 16f
+        setTextColor(ink)
+        setHintTextColor(muted)
+        setSingleLine(true)
+        inputType = InputType.TYPE_CLASS_TEXT or if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else InputType.TYPE_TEXT_VARIATION_URI
+        background = GradientDrawable().apply {
+            cornerRadius = host.dp(18).toFloat()
+            setColor(0xff1c1c1e.toInt())
+        }
+        setPadding(host.dp(18), host.dp(16), host.dp(18), host.dp(16))
+        setText(value)
+    }
+
+    private fun icon(res: Int, name: String, tap: (View) -> Unit) = ImageButton(host).apply {
+        setImageResource(res)
+        contentDescription = name
+        if (res == R.drawable.more) setBackgroundResource(R.drawable.more_background) else background = null
+        setOnClickListener(tap)
+    }
+
+    private fun show(next: Page) {
+        host.currentFocus?.let {
+            host.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0)
+        }
+        page = next
+        back.isEnabled = next != Page.HOME && next != Page.WELCOME
+        update = { _, _, _ -> }
+        wakeKey = null
+        root.removeAllViews()
+        val scroll = ScrollView(host).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            accessibilityPaneTitle = next.title
+        }
+        root.addView(scroll)
+        if (next == Page.WELCOME) {
+            val welcome = WelcomeView(host, prefs.getBoolean("opened", false)) {
+                prefs.edit().putBoolean("opened", true).apply()
+                show(Page.PROVIDER)
+            }
+            scroll.addView(welcome)
+            return
+        }
+        val body = column().apply {
+            setPadding(host.dp(24), host.dp(8), host.dp(24), host.dp(24))
+        }
+        scroll.addView(body)
+        if (next == Page.HOME) body.homePage()
+        else {
+            body.put(FrameLayout(host).apply {
+                addView(icon(R.drawable.back, "Back") { back.handleOnBackPressed() },
+                    FrameLayout.LayoutParams(host.dp(48), host.dp(48), Gravity.START))
+            }, 0)
+            body.put(label(next.title, 25, ink).apply { isAccessibilityHeading = true }, 6)
+            when (next) {
+                Page.PROVIDER -> body.providers()
+                Page.MODEL -> body.model()
+                Page.ACCESS -> body.permissions()
+                Page.READY -> {
+                    body.space()
+                    body.put(host.providerArt(), 16, -1, 216)
+                    body.put(label("Tap Start and ask Joy about your screen."))
+                    body.space()
+                    body.put(host.pill("Take me home") { finishSetup() })
+                }
+                Page.WAKE -> body.wake()
+                Page.PRIVACY -> body.privacy()
+                Page.ABOUT -> body.about()
+                else -> Unit
+            }
+        }
+        body.alpha = 0f
+        body.animate().alpha(1f).setDuration(210).start()
+        refresh()
+    }
+
+    private fun LinearLayout.homePage() {
+        val more = icon(R.drawable.more, "More options", ::options)
+        put(FrameLayout(host).apply {
+            addView(label("Freeride", 21, ink), FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
+            addView(more, FrameLayout.LayoutParams(host.dp(48), host.dp(48), Gravity.END))
+        }, 0)
+        space()
+        val session = SessionButton(host, start) { options(more) }
+        put(session, 20, 204, 204)
+        val status = label("", 16, ink).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        put(status, 16)
+        val bars = VoiceBars(host)
+        put(bars, 8, 48, 24)
+        val progress = label("", 14)
+        put(progress, 8)
+        val selected = AgentSettings.provider(host)
+        val providerButton = host.pill(selected.label.substringBefore(" (") + "  ⌄", false) {
+            show(Page.PROVIDER)
+        }.apply {
+            minimumHeight = host.dp(48)
+            minHeight = host.dp(48)
+            textSize = 15f
+        }
+        put(providerButton, 18, -2)
+        space()
+        val listen = wakeSwitch()
+        put(listen, 20, -2)
+        val footer = label("Freeride  •  v${BuildConfig.VERSION_NAME}", 13)
+        put(footer, 6)
+        update = { live, pending, message ->
+            val busy = live || pending
+            session.render(live, pending)
+            more.visibility = if (busy) View.INVISIBLE else View.VISIBLE
+            providerButton.visibility = if (busy) View.GONE else View.VISIBLE
+            val task = AgentForeground.progress.value
+            val listening = live && task.phase == AgentPhase.LISTENING
+            bars.visibility = if (listening) View.VISIBLE else View.GONE
+            status.text = when {
+                live -> if (task.phase == AgentPhase.IDLE) "Connecting…" else task.phaseLabel()
+                pending -> "Starting session…"
+                message.isNotBlank() -> message
+                AgentSettings.problem(host) != null -> "Add an API key to start"
+                !enabled -> "Enable app access to start"
+                AgentSettings.answerOnly(host) -> "Ready to listen · Questions only"
+                else -> "Ready to listen"
+            }
+            progress.text = if (live) listOf(task.detail, task.metricsLine(), task.planText())
+                .filter(String::isNotBlank).joinToString("\n") else ""
+            progress.visibility = if (progress.text.isEmpty()) View.GONE else View.VISIBLE
+            val wake = WakeEngine.ui(host)
+            listen.isChecked = wake.checked
+            listen.isEnabled = !busy && wake.canToggle
+            footer.text = if (wake.checked && wake.message.isNotBlank()) wake.message
+                else "Freeride  •  v${BuildConfig.VERSION_NAME}"
+        }
+    }
+
+    private fun options(anchor: View) {
+        val content = column().apply {
+            setBackgroundResource(R.drawable.menu_panel)
+            setPadding(0, host.dp(8), 0, host.dp(8))
+        }
+        val popup = PopupWindow(ScrollView(host).apply { addView(content) },
+            minOf(host.dp(264), root.width - host.dp(32)), -2, true)
+        popup.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        popup.isOutsideTouchable = true
+        fun row(title: String, symbol: Int, tap: () -> Unit) {
+            content.put(label(title, 16, ink).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                minimumHeight = host.dp(50)
+                setPadding(host.dp(18), host.dp(6), host.dp(18), host.dp(6))
+                setCompoundDrawablesRelativeWithIntrinsicBounds(symbol, 0, 0, 0)
+                compoundDrawablePadding = host.dp(14)
+                compoundDrawableTintList = android.content.res.ColorStateList.valueOf(ink)
+                setOnClickListener { popup.dismiss(); tap() }
+            }, 0)
+        }
+        row(Page.PROVIDER.title, R.drawable.notification_cursor) { show(Page.PROVIDER) }
+        row(Page.MODEL.title, R.drawable.menu_preferences, ::editModel)
+        row(Page.WAKE.title, R.drawable.menu_mic) { show(Page.WAKE) }
+        row(Page.ACCESS.title, R.drawable.menu_access) { show(Page.ACCESS) }
+        row(Page.PRIVACY.title, R.drawable.menu_privacy) { show(Page.PRIVACY) }
+        row("Check for updates", R.drawable.menu_update) { openUrl("$repo/releases/latest") }
+        row(Page.ABOUT.title, R.drawable.menu_info) { show(Page.ABOUT) }
+        popup.showAsDropDown(anchor, 0, 0, Gravity.END)
+    }
+
+    private fun LinearLayout.providers() {
+        put(label("Choose who handles your voice and screen."))
+        space()
+        put(host.providerArt(), 6, -1, 170)
+        space()
+        Providers.all.forEach { option ->
+            put(host.pill(option.label, option.id == provider.id) {
+                provider = option
+                fromProviders = true
+                show(Page.MODEL)
+            })
+        }
+        if (setup) put(host.pill("Skip for now", false) { finishSetup() })
+    }
+
+    private fun LinearLayout.model() {
+        put(label(provider.label, 17, accent))
+        put(label("Use your own provider key. Your key is saved on this device."))
+        val key = field(provider.keyHint, AgentSettings.apiKey(host, provider.id))
+        put(label("API key", 15, ink), 22)
+        put(key, 8)
+        put(host.pill("Get a free key", false) { openUrl(provider.keyUrl) })
+        put(label("Model ID", 15, ink), 16)
+        val model = field("Model ID", AgentSettings.model(host, provider.id), false)
+        put(model)
+        put(host.pill("Choose a suggested model", false) {
+            android.app.AlertDialog.Builder(host).setTitle("Model ID")
+                .setItems(provider.models.toTypedArray()) { _, i -> model.setText(provider.models[i]) }.show()
+        })
+        val only = answerSwitch()
+        put(only, 18)
+        put(label("During sessions, screen content and voice go to your provider. Gemini Live streams both continuously.", 14))
+        space()
+        put(host.pill(if (setup) "Continue" else "Save settings") {
+            if (key.text.isBlank() && setup) {
+                key.error = "Enter your API key to continue"
+                key.requestFocus()
+            } else {
+                AgentSettings.setApiKey(host, provider.id, key.text.toString())
+                AgentSettings.setModel(host, provider.id, model.text.toString())
+                AgentSettings.setProvider(host, provider.id)
+                AgentSettings.setAnswerOnly(host, only.isChecked)
+                MainActivity.update("")
+                if (setup) show(if (enabled) Page.READY else Page.ACCESS) else home()
+            }
+        }, 22)
+    }
+
+    private fun LinearLayout.permissions() {
+        space()
+        put(host.accessArt(), 8, -1, 260)
+        val info = label("")
+        put(info)
+        put(label("Freeride Controls reads the screen and can tap, swipe and type for you. Microphone and screen sharing are requested when you start.", 14))
+        space()
+        val action = host.pill("Open Accessibility settings") {
+            if (enabled && setup) show(Page.READY) else access()
+        }
+        put(action, 22)
+        if (setup) put(host.pill("Skip for now", false) { show(Page.READY) })
+        update = { _, _, _ ->
+            info.text = if (enabled) "Freeride Controls is on" else "Select Freeride Controls in Accessibility and turn it on."
+            action.text = if (enabled && setup) "Continue" else "Open Accessibility settings"
+        }
+    }
+
+    private fun wakeSwitch() = Switch(host).apply {
+        text = host.getString(R.string.wake_toggle)
+        textSize = 15f
+        setTextColor(ink)
+        minimumHeight = host.dp(48)
+        switchPadding = host.dp(14)
+        setOnClickListener {
+            if (page == Page.HOME && isChecked && WakeConfig.problem(host) != null) show(Page.WAKE)
+            else toggle(isChecked)
+        }
+    }
+
+    private fun LinearLayout.wake() {
+        val listen = wakeSwitch()
+        put(listen, 32)
+        val info = label("")
+        put(info)
+        put(label("Picovoice AccessKey", 16, ink), 30)
+        wakeKey = field("Enter your AccessKey", prefs.getString("picovoice_key", "").orEmpty())
+        put(requireNotNull(wakeKey))
+        put(host.pill("Save Picovoice key") {
+            saveWakeKey()
+            refresh()
+            Toast.makeText(host, "Picovoice key saved", Toast.LENGTH_SHORT).show()
+        })
+        put(label("Hey Joyride needs a custom wake-word model included at build time. You can always use Start without it.", 14))
+        update = { live, _, _ ->
+            val state = WakeEngine.ui(host)
+            listen.isChecked = state.checked
+            listen.isEnabled = state.canToggle && !live
+            info.text = state.message.ifBlank { "Wake word is off" }
+        }
+    }
+
+    private fun answerSwitch() = Switch(host).apply {
+        text = "Answer questions only"
+        textSize = 16f
+        minimumHeight = host.dp(52)
+        switchPadding = host.dp(12)
+        setTextColor(ink)
+        isChecked = AgentSettings.answerOnly(host)
+    }
+
+    private fun LinearLayout.privacy() {
+        put(answerSwitch().apply {
+            setOnCheckedChangeListener { _, on -> AgentSettings.setAnswerOnly(host, on) }
+        }, 28)
+        put(label("When enabled, Joy can answer questions without controlling your phone. Screen sharing still applies."))
+        put(label("Screen & voice", 18, ink), 32)
+        put(label("Your chosen provider receives screen content and spoken requests. Gemini Live streams microphone audio, screen frames and tool results to Google. Close sensitive apps before you start."))
+        put(label("Your controls", 18, ink), 32)
+        put(label("Idle wake-word detection runs on this device. Stop from the notification or home screen at any time, or use the floating Stop button while listening."))
+        space()
+        put(host.pill("Review app permissions", false) { show(Page.ACCESS) })
+    }
+
+    private fun LinearLayout.about() {
+        space()
+        put(ImageView(host).apply { setImageResource(R.drawable.cursor) }, 12, 100, 100)
+        put(label("Version ${BuildConfig.VERSION_NAME}", 18, ink))
+        put(label("Based on Joyride by Thomas Dimson and contributors."))
+        space()
+        put(host.pill("View on GitHub") { openUrl(repo) })
+        put(host.pill("Check for updates", false) { openUrl("$repo/releases/latest") })
+    }
+}

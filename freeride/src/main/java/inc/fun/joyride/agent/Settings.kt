@@ -86,7 +86,7 @@ object AgentSettings {
 
     fun problem(context: Context): String? {
         val p = provider(context)
-        if (apiKey(context, p.id).isBlank()) return "Add your ${p.label} API key in the settings below."
+        if (apiKey(context, p.id).isBlank()) return "Add your ${p.label} API key in Model settings."
         return null
     }
 }

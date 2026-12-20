@@ -2,12 +2,12 @@
     <background android:drawable="@drawable/ic_launcher_background" />
     <foreground>
         <inset android:drawable="@drawable/cursor"
-            android:insetLeft="29%" android:insetTop="29%"
-            android:insetRight="26%" android:insetBottom="26%" />
+            android:insetLeft="27%" android:insetTop="27%"
+            android:insetRight="24%" android:insetBottom="24%" />
     </foreground>
     <monochrome>
         <inset android:drawable="@drawable/notification_cursor"
-            android:insetLeft="29%" android:insetTop="29%"
-            android:insetRight="26%" android:insetBottom="26%" />
+            android:insetLeft="27%" android:insetTop="27%"
+            android:insetRight="24%" android:insetBottom="24%" />
     </monochrome>
 </adaptive-icon>

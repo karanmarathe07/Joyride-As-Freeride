@@ -41,18 +41,18 @@ object VerificationPolicy {
         val raw = query.trim()
         if (raw.isEmpty()) return AppResolution.Error("App name is empty.")
         if (raw.lowercase() in selfPackages.map { it.lowercase() }) {
-            return AppResolution.Error("Joyride Free cannot open itself during a session.")
+            return AppResolution.Error("Freeride cannot open itself during a session.")
         }
         val q = raw.lowercase()
         installed.firstOrNull { it.second.equals(raw, ignoreCase = true) }?.let {
             if (it.second.lowercase() in selfPackages.map { p -> p.lowercase() }) {
-                return AppResolution.Error("Joyride Free cannot open itself during a session.")
+                return AppResolution.Error("Freeride cannot open itself during a session.")
             }
             return AppResolution.Found(it.second, it.first)
         }
         installed.firstOrNull { it.first.trim().equals(raw, ignoreCase = true) }?.let {
             if (it.second.lowercase() in selfPackages.map { p -> p.lowercase() }) {
-                return AppResolution.Error("Joyride Free cannot open itself during a session.")
+                return AppResolution.Error("Freeride cannot open itself during a session.")
             }
             return AppResolution.Found(it.second, it.first)
         }

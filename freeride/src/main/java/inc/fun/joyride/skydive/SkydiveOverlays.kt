@@ -7,12 +7,13 @@ import android.view.WindowManager.LayoutParams.*
 import android.widget.*
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.agent.engine.TaskProgress
+import inc.`fun`.joyride.agent.engine.AgentPhase
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /** The cursor, ink, progress and messages never intercept user touches. */
-internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long) : AutoCloseable {
+internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long, stop: () -> Unit) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
     private fun dp(v: Int) = (v * ax.resources.displayMetrics.density).roundToInt()
     private fun layout(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(w, h, TYPE_ACCESSIBILITY_OVERLAY,
@@ -27,6 +28,23 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val ink = SkydiveInk(ax)
     private val pointer = SkydivePointer(ax)
     private val progress = SkydiveProgress(ax)
+    // Separate, tightly bounded window so the rest of the screen remains touchable.
+    private val stopButton = TextView(ax).apply {
+        text = "Stop"
+        contentDescription = "Stop Freeride session"
+        gravity = Gravity.CENTER
+        textSize = 15f
+        setTextColor(Color.WHITE)
+        setPadding(dp(18), dp(8), dp(18), dp(8))
+        minimumHeight = dp(48)
+        background = GradientDrawable().apply {
+            setColor(0xf5222225.toInt())
+            cornerRadius = dp(28).toFloat()
+            setStroke(maxOf(1, dp(1)), 0x55ffffff)
+        }
+        setOnClickListener { stop() }
+    }
+
     private var confirmation: ConfirmationHandle? = null
     /** True while the interactive confirmation card is on screen. */
     val isConfirming: Boolean get() = confirmation != null
@@ -53,7 +71,22 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     fun announce(value: String) = banner.show(value).also { if (it) pointer.dismissGreeting() }
 
-    fun updateProgress(value: TaskProgress) = progress.render(value)
+    fun updateProgress(value: TaskProgress) {
+        progress.render(value)
+        if (value.phase == AgentPhase.LISTENING && !isConfirming && layer.parent != null) {
+            if (stopButton.parent == null) runCatching {
+                wm.addView(stopButton, layout(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCH_MODAL).apply {
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    x = dp(10)
+                    title = "Freeride Stop"
+                })
+            }
+        } else hideStop()
+    }
+
+    private fun hideStop() {
+        if (stopButton.parent != null) runCatching { wm.removeViewImmediate(stopButton) }
+    }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
@@ -100,6 +133,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     fun confirm(title: String, detail: String, onResult: (Boolean) -> Unit): ConfirmationHandle? {
         if (layer.parent == null) return null
         confirmation?.close()
+        hideStop()
         val card = LinearLayout(ax).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
@@ -216,7 +250,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         wm.addView(notice, layout(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCHABLE).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = topInset + dp(6)
-            title = "Joyride session end"
+            title = "Freeride session end"
         })
         ax.keepEndPill(notice, 5_000L)
         return true
@@ -225,6 +259,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     override fun close() {
         confirmation?.close()
         confirmation = null
+        hideStop()
         targetChanged(false)
         if (layer.parent != null) wm.removeViewImmediate(layer)
     }

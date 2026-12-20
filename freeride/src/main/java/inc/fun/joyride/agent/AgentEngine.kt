@@ -35,7 +35,7 @@ internal class AgentEngine(private val env: SessionEnv) {
         val key = AgentSettings.apiKey(context, provider.id)
         val model = AgentSettings.model(context, provider.id)
         if (key.isBlank()) {
-            ui.fail("Add your ${provider.label} API key in Joyride Free settings, then try again.")
+            ui.fail("Add your ${provider.label} API key in Freeride settings, then try again.")
             return
         }
         val answerOnly = env.answerOnly
@@ -186,7 +186,7 @@ internal class AgentEngine(private val env: SessionEnv) {
                 }
             }
             if (blocked) {
-                ui.fail("Answer-only mode is on. Turn it off to let Joyride Free touch the phone.")
+                ui.fail("Answer-only mode is on. Turn it off to let Freeride touch the phone.")
                 return
             }
             if (interrupted) {

@@ -11,8 +11,8 @@ android {
         applicationId = "inc.fun.joyride.free"
         minSdk = 30
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         ndk { abiFilters += "arm64-v8a" }
         // Optional Picovoice AccessKey for the wake word. The app settings can also hold it.
         val local = Properties().also { props ->
@@ -25,6 +25,7 @@ android {
             "\"" + accessKey.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
     }
     sourceSets.named("main") {
+        java.directories.add("build/generated/joyrideArt")
         // Reuse the Hey Joyride model saved for the original Joyride app.
         assets.directories.add("../app/src/main/assets")
     }
@@ -33,7 +34,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug {
+            applicationIdSuffix = ".debug"
+            if (providers.gradleProperty("uiPreview").isPresent) {
+                applicationIdSuffix = ".preview"
+                buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"\"")
+            }
+        }
         release {
             isMinifyEnabled = false
             // Never distribute the developer's local wake-word credential.
@@ -51,3 +58,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 }
+
+// Share the original OpenGL renderer without importing the ChatGPT account screens.
+val syncJoyrideArt = tasks.register<Sync>("syncJoyrideArt") {
+    from("../app/src/main/java") { include("inc/fun/joyride/art/*.java") }
+    into(layout.buildDirectory.dir("generated/joyrideArt"))
+}
+tasks.named("preBuild") { dependsOn(syncJoyrideArt) }

@@ -220,7 +220,7 @@ object SafetyPolicy {
             if (sensitiveInput.containsMatchIn(label)) {
                 return PolicyDecision.Block(
                     "sensitive_field",
-                    "That field looks sensitive. Joyride Free never fills passwords, PINs, OTPs or payment details automatically; ask the user to type it.",
+                    "That field looks sensitive. Freeride never fills passwords, PINs, OTPs or payment details automatically; ask the user to type it.",
                 )
             }
         }

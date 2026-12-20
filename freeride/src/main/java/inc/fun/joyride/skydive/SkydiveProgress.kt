@@ -40,9 +40,11 @@ internal class SkydiveProgress(context: Context) : LinearLayout(context) {
         ellipsize = android.text.TextUtils.TruncateAt.END
         setLineSpacing(dp(2).toFloat(), 1f)
     }
+    private val bars = inc.`fun`.joyride.art.VoiceBars(context)
     private val header = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        addView(bars, LayoutParams(dp(44), dp(18)).apply { marginEnd = dp(6) })
         addView(phaseView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(latencyView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = dp(10)
@@ -80,6 +82,7 @@ internal class SkydiveProgress(context: Context) : LinearLayout(context) {
                 progress.title.isNotBlank() && progress.phase == AgentPhase.WAITING_CONFIRMATION -> append(" · ").append(progress.title.take(40))
             }
         }
+        bars.visibility = if (progress.phase == AgentPhase.LISTENING) View.VISIBLE else View.GONE
         phaseView.text = headline
         val metrics = progress.metricsLine()
         latencyView.text = metrics

@@ -92,7 +92,7 @@ internal fun agentSystemPrompt(answerOnly: Boolean, launchable: List<Pair<String
  * and acts only through declared tools; no JSON-in-speech protocol is used.
  */
 internal fun liveSystemPrompt(answerOnly: Boolean, launchable: List<Pair<String, String>>): String = buildString {
-    appendLine("You are Joyride Free, an on-device computer-use agent for an Android phone.")
+    appendLine("You are Freeride, an on-device computer-use agent for an Android phone.")
     appendLine("You receive live phone screen frames (JPEG, sent when the screen changes) and the user's live microphone audio.")
     appendLine("Act on the phone ONLY by calling the provided tools. Never output JSON, tool names or commands in speech; speech is only for talking to the user.")
     appendLine()

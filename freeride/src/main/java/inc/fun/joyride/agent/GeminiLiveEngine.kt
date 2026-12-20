@@ -85,7 +85,7 @@ internal class GeminiLiveEngine(
     suspend fun run() {
         val ui = env.ui
         if (key.isBlank()) {
-            ui.fail("Add your Google Gemini API key in Joyride Free settings, then try again.")
+            ui.fail("Add your Google Gemini API key in Freeride settings, then try again.")
             return
         }
         ui.phase("Connecting to Gemini Live…")
@@ -286,6 +286,7 @@ internal class GeminiLiveEngine(
                                     val pcm = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
                                         ?: continue
                                     if (pcm.isNotEmpty()) {
+                                        if (!turnHadAudio) emit(AgentPhase.SPEAKING, "", "Speaking")
                                         player.enqueue(pcm)
                                         turnHadAudio = true
                                     }
@@ -486,12 +487,15 @@ internal class GeminiLiveEngine(
                     delay(10)
                     continue
                 }
+                var peak = 0
                 var j = 0
                 for (i in 0 until read) {
                     val v = shorts[i].toInt()
+                    peak = maxOf(peak, kotlin.math.abs(v))
                     bytes[j++] = (v and 0xFF).toByte()
                     bytes[j++] = ((v shr 8) and 0xFF).toByte()
                 }
+                inc.`fun`.joyride.art.VoiceLevel.sample(peak)
                 val pcm = if (read == samples) bytes else bytes.copyOf(j)
                 val message = LiveProtocol.realtimeAudioBase64(Base64.encodeToString(pcm, Base64.NO_WRAP))
                 if (!socket.send(message.toString())) break

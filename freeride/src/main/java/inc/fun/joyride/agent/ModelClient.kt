@@ -137,7 +137,7 @@ object ModelClient {
         val headers = mutableMapOf("Authorization" to "Bearer $key")
         if (providerId == "openrouter") {
             headers["HTTP-Referer"] = "https://joyride.local"
-            headers["X-Title"] = "Joyride Free"
+            headers["X-Title"] = "Freeride"
         }
         return headers
     }

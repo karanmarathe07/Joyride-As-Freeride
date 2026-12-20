@@ -87,7 +87,7 @@ class ScreenCapture(
         height = h
         projection.registerCallback(callback, handler)
         display = projection.createVirtualDisplay(
-            "Joyride Free", w, h, density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler,
+            "Freeride", w, h, density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler,
         )
     }
 

@@ -132,7 +132,7 @@ object ToolCatalog {
 
     private fun openApp(): JSONObject {
         val props = obj("app" to str("Installed app label or package name."))
-        return fn("open_app", "Launch an installed app by label or package name. Do not open Joyride Free itself during a session.", schema(props, listOf("app")))
+        return fn("open_app", "Launch an installed app by label or package name. Do not open Freeride itself during a session.", schema(props, listOf("app")))
     }
 
     private fun wait(): JSONObject {

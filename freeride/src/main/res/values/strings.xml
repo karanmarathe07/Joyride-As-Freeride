@@ -1,27 +1,29 @@
 <resources>
-    <string name="app_name" translatable="false">Joyride Free</string>
-    <string name="controls_name">Joyride Free Controls</string>
-    <string name="access">During a session, Joyride Free reads the screen, taps, swipes, draws and edits text on your behalf. Screen sharing starts separately. Return to Joyride Free and tap Stop to end control.</string>
-    <string name="connecting">Connecting...</string>
+    <string name="app_name" translatable="false">Freeride</string>
+    <string name="controls_name">Freeride Controls</string>
+    <string name="access">During a session, Freeride reads the screen, taps, swipes, draws and edits text on your behalf. Screen sharing starts separately. Return to Freeride and tap Stop to end control.</string>
+    <string name="connecting">Connecting…</string>
     <string name="voice_greeting">"Let\\'s ride!"</string>
-    <string name="session_active">Joyride Free is active</string>
+    <string name="session_active">Freeride is active</string>
     <string name="wake_toggle">Listen for Hey Joyride</string>
     <string name="wake_channel_listening">Wake word listener</string>
     <string name="wake_channel_start">Wake word</string>
     <string name="wake_listening_title">Listening for Hey Joyride</string>
     <string name="wake_listening_text">Say “Hey Joyride” to start a session.</string>
     <string name="wake_stop_listening">Stop listening</string>
-    <string name="wake_start_title">Start Joyride Free</string>
+    <string name="wake_start_title">Start Freeride</string>
     <string name="wake_start_text">“Hey Joyride” heard. Tap to start a session.</string>
     <string name="wake_status_listening">Listening. Say “Hey Joyride.”</string>
     <string name="wake_status_starting">Starting listener…</string>
     <string name="wake_status_session">Listening resumes when the session ends.</string>
     <string name="wake_status_prompt">Tap the notification or Start to begin.</string>
-    <string name="wake_status_resume">Open Joyride Free to resume listening for Hey Joyride.</string>
+    <string name="wake_status_resume">Open Freeride to resume listening for Hey Joyride.</string>
     <string name="wake_permission_needed">Allow microphone and notification access to listen for Hey Joyride.</string>
     <string name="wake_permission_microphone">Microphone permission is denied. Allow it to listen for Hey Joyride.</string>
-    <string name="wake_permission_notifications">Notification permission is denied. Joyride Free needs it to show the listening and Start prompts.</string>
+    <string name="wake_permission_notifications">Notification permission is denied. Freeride needs it to show the listening and Start prompts.</string>
     <string name="wake_failed">Couldn’t start listening. Check the Picovoice key and model, then try again.</string>
     <string name="wake_setup_key">Hey Joyride isn’t set up. Add your Picovoice AccessKey in the Wake word section and turn the switch on.</string>
     <string name="wake_setup_model">The Hey Joyride model is missing. Save the Android “Hey Joyride” .ppn as app/src/main/assets/wake/hey_joyride_android.ppn and rebuild.</string>
+    <string name="meet_joy">Open the foil pouch to meet Joy</string>
+    <string name="greeting">Hi, I am Joy. Welcome to Freeride.</string>
 </resources>

@@ -176,7 +176,7 @@ class AgentForeground : Service() {
         if (access == null || projectionData == null) {
             Toast.makeText(
                 applicationContext,
-                "Turn on Joyride Free Controls in Accessibility and try again.", Toast.LENGTH_LONG,
+                "Turn on Freeride Controls in Accessibility and try again.", Toast.LENGTH_LONG,
             ).show()
             WakeEngine.onSessionEnded(applicationContext)
             stopSelf()
@@ -214,7 +214,7 @@ class AgentForeground : Service() {
             val model = AgentSettings.model(applicationContext, provider.id)
             val key = AgentSettings.apiKey(applicationContext, provider.id)
             val installed = launchableApps(applicationContext)
-            val overlays = SkydiveOverlays(ax, 4000L)
+            val overlays = SkydiveOverlays(ax, 4000L) { end() }
             controls = overlays
             val gestures = SkydiveGesture(ax, screen, overlays, 8000L)
             gesture = gestures
@@ -309,6 +309,9 @@ class AgentForeground : Service() {
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.notification_cursor)
+            .setColor(0xff459dff.toInt())
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle(getString(R.string.session_active))
             .setContentText(text)
             .setContentIntent(open)

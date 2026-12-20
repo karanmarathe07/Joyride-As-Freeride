@@ -1,7 +1,7 @@
 package inc.`fun`.joyride.agent.engine
 
 enum class AgentPhase {
-    IDLE, CONNECTING, LISTENING, OBSERVING, THINKING, ACTING, VERIFYING,
+    IDLE, CONNECTING, LISTENING, SPEAKING, OBSERVING, THINKING, ACTING, VERIFYING,
     WAITING_CONFIRMATION, RECOVERING, FINISHING, DONE, ERROR,
 }
 
@@ -30,6 +30,7 @@ data class TaskProgress(
     fun phaseLabel(): String = when (phase) {
         AgentPhase.IDLE -> "Ready"
         AgentPhase.CONNECTING -> "Connecting"
+        AgentPhase.SPEAKING -> "Speaking"
         AgentPhase.LISTENING -> "Listening"
         AgentPhase.OBSERVING -> "Reading screen"
         AgentPhase.THINKING -> "Thinking"
@@ -72,6 +73,7 @@ data class TaskProgress(
         } else title
         val prefix = when (phase) {
             AgentPhase.CONNECTING -> "Connecting"
+            AgentPhase.SPEAKING -> "Speaking"
             AgentPhase.LISTENING -> "Listening"
             AgentPhase.OBSERVING -> "Reading screen"
             AgentPhase.THINKING -> "Thinking"

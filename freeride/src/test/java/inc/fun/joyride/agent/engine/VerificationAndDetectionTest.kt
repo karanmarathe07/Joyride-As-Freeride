@@ -88,7 +88,7 @@ class VerificationAndDetectionTest {
         "Google Maps" to "com.google.android.apps.maps",
         "Google Pay" to "com.google.android.apps.nbu.paisa.user",
         "Gallery" to "com.google.android.apps.photos",
-        "Joyride Free" to "inc.fun.joyride.free",
+        "Freeride" to "inc.fun.joyride.free",
     )
     private val self = setOf("inc.fun.joyride.free")
 
@@ -129,7 +129,7 @@ class VerificationAndDetectionTest {
     }
 
     @Test fun resolveOpenAppRefusesSelf() {
-        val byLabel = VerificationPolicy.resolveOpenApp("Joyride Free", installed, self)
+        val byLabel = VerificationPolicy.resolveOpenApp("Freeride", installed, self)
         assertTrue(byLabel is AppResolution.Error)
         val byPackage = VerificationPolicy.resolveOpenApp("inc.fun.joyride.free", installed, self)
         assertTrue(byPackage is AppResolution.Error)
