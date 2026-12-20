@@ -249,7 +249,7 @@ internal class AgentEngine(private val env: SessionEnv) {
     ): JSONArray {
         val messages = JSONArray()
         messages.put(
-            JSONObject().put("role", "system").put("content", agentSystemPrompt(answerOnly, env.installedApps)),
+            JSONObject().put("role", "system").put("content", agentSystemPrompt(answerOnly, env.installedApps, AgentSettings.assistantName(context))),
         )
         val text = buildString {
             append("User command: ").append(task).append("\n")

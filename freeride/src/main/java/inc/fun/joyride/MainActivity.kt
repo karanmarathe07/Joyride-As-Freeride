@@ -18,7 +18,6 @@ import androidx.activity.ComponentActivity
 import inc.`fun`.joyride.agent.AgentForeground
 import inc.`fun`.joyride.agent.AgentSettings
 import inc.`fun`.joyride.skydive.SkydiveWindows
-import inc.`fun`.joyride.wake.WakeConfig
 import inc.`fun`.joyride.wake.WakeEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -200,12 +199,6 @@ class MainActivity : ComponentActivity() {
             refresh()
             return
         }
-        ui.saveWakeKey()
-        val problem = WakeConfig.problem(this)
-        if (problem != null) {
-            refresh()
-            return
-        }
         val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val notifications = notificationsGranted()
         if (!mic || !notifications) {
@@ -221,6 +214,10 @@ class MainActivity : ComponentActivity() {
         !live && !pendingStart && !isFinishing && !isDestroyed
 
     internal fun onWakeDetected() {
+        if (ui.consumeWakeTest()) {
+            WakeEngine.onSessionHalted(this)
+            return
+        }
         if (!startSession() && !live && !pendingStart) WakeEngine.onSessionHalted(this)
     }
 

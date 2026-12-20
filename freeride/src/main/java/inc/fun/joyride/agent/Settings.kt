@@ -1,6 +1,7 @@
 package inc.`fun`.joyride.agent
 
 import android.content.Context
+import inc.`fun`.joyride.wake.WakeNames
 
 data class Provider(
     val id: String,
@@ -81,8 +82,13 @@ object AgentSettings {
     fun setAnswerOnly(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("answer_only", value).apply()
 
-    fun setPicovoiceKey(context: Context, value: String) =
-        prefs(context).edit().putString("picovoice_key", value.trim()).apply()
+    fun assistantName(context: Context): String =
+        prefs(context).getString("assistant_name", null)?.takeIf(WakeNames::valid) ?: WakeNames.DEFAULT
+
+    fun setAssistantName(context: Context, name: String) {
+        require(WakeNames.valid(name))
+        prefs(context).edit().putString("assistant_name", name).apply()
+    }
 
     fun problem(context: Context): String? {
         val p = provider(context)

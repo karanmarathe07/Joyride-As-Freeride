@@ -17,8 +17,9 @@ import android.os.SystemClock
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.agent.AgentForeground
+import inc.`fun`.joyride.agent.AgentSettings
 
-/** Android wiring for the optional “Hey Joyride” wake listener. All calls run on the main thread. */
+/** Android wiring for the optional “Hey Freeride” wake listener. All calls run on the main thread. */
 // Holds only the application context; this object lives for the process lifetime.
 @SuppressLint("StaticFieldLeak")
 object WakeEngine : WakePort {
@@ -35,13 +36,15 @@ object WakeEngine : WakePort {
     private val main = Handler(Looper.getMainLooper())
     private var coordinator: WakeCoordinator? = null
     private lateinit var app: Context
+    private lateinit var sherpa: SherpaWakeDetector
     private var notice = ""
 
     @Synchronized
     fun init(context: Context) {
         if (coordinator != null) return
         app = context.applicationContext
-        val detector = MainThreadDetector(PorcupineWakeDetector(app), main)
+        sherpa = SherpaWakeDetector(app)
+        val detector = MainThreadDetector(sherpa, main)
         val wanted = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_WANTED, false)
         coordinator = WakeCoordinator(detector, this, initialWanted = wanted)
     }
@@ -50,22 +53,28 @@ object WakeEngine : WakePort {
         init(context)
         val c = coordinator ?: return WakeUi(false, "", true)
         val live = AgentForeground.active != null
-        val problem = WakeConfig.problem(app)
-        if (problem != null) return WakeUi(false, problem, !live)
         val message = when {
             !c.wanted -> notice
-            c.listening -> app.getString(R.string.wake_status_listening)
+            c.listening && !sherpa.ready -> app.getString(R.string.wake_status_starting)
+            c.listening -> app.getString(R.string.wake_status_listening, AgentSettings.assistantName(app))
             c.serviceStarting -> app.getString(R.string.wake_status_starting)
             c.sessionFlow -> app.getString(R.string.wake_status_session)
             c.pendingWake -> app.getString(R.string.wake_status_prompt)
             c.blockedByPermission || !hasWakePermissions(app) ->
-                notice.ifEmpty { app.getString(R.string.wake_permission_needed) }
-            else -> app.getString(R.string.wake_status_resume)
+                notice.ifEmpty { app.getString(R.string.wake_permission_needed, AgentSettings.assistantName(app)) }
+            else -> app.getString(R.string.wake_status_resume, AgentSettings.assistantName(app))
         }
         val checked = c.wanted && !c.blockedByPermission &&
             (c.listening || c.serviceStarting || c.sessionFlow || c.pendingWake)
         return WakeUi(checked, message, !live)
     }
+
+    fun reloadName() {
+        coordinator?.reloadName()
+        stateChanged()
+    }
+
+    fun isReady() = coordinator?.listening == true && sherpa.ready
 
     fun enable(context: Context) {
         init(context)
@@ -82,7 +91,7 @@ object WakeEngine : WakePort {
     fun permissionDenied(context: Context, micGranted: Boolean, notificationsGranted: Boolean) {
         init(context)
         notice = when {
-            !micGranted -> app.getString(R.string.wake_permission_microphone)
+            !micGranted -> app.getString(R.string.wake_permission_microphone, AgentSettings.assistantName(app))
             !notificationsGranted -> app.getString(R.string.wake_permission_notifications)
             else -> ""
         }
@@ -170,7 +179,7 @@ object WakeEngine : WakePort {
         val notification = Notification.Builder(app, CHANNEL_START)
             .setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(app.getString(R.string.wake_start_title))
-            .setContentText(app.getString(R.string.wake_start_text))
+            .setContentText(app.getString(R.string.wake_start_text, AgentSettings.assistantName(app)))
             .setContentIntent(open)
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_CALL)
@@ -216,7 +225,7 @@ object WakeEngine : WakePort {
         return mic && notifications
     }
 
-    /** Porcupine callbacks arrive on its audio thread. Move them to the main thread before state changes. */
+    /** Detector callbacks arrive on its audio thread. Move them to the main thread before state changes. */
     private class MainThreadDetector(
         private val inner: WakeDetector,
         private val handler: Handler,

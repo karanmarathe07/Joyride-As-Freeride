@@ -14,8 +14,8 @@ import androidx.activity.OnBackPressedCallback
 import inc.`fun`.joyride.agent.*
 import inc.`fun`.joyride.agent.engine.AgentPhase
 import inc.`fun`.joyride.art.*
-import inc.`fun`.joyride.wake.WakeConfig
 import inc.`fun`.joyride.wake.WakeEngine
+import inc.`fun`.joyride.wake.WakeNames
 
 private enum class Page(val title: String) {
     WELCOME("Welcome"), PROVIDER("AI provider"), MODEL("Model settings"),
@@ -42,7 +42,6 @@ internal class FreerideUi(
     private var enabled = false
     private var provider = AgentSettings.provider(host)
 
-    private var wakeKey: EditText? = null
     private var update: (Boolean, Boolean, String) -> Unit = { _, _, _ -> }
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -108,10 +107,6 @@ internal class FreerideUi(
         show(Page.MODEL)
     }
 
-    fun saveWakeKey() {
-        wakeKey?.let { AgentSettings.setPicovoiceKey(host, it.text.toString()) }
-    }
-
     private fun finishSetup() {
         prefs.edit().putBoolean("setup_complete", true).apply()
         setup = false
@@ -166,14 +161,25 @@ internal class FreerideUi(
         setOnClickListener(tap)
     }
 
+    private var testing = false
+    private var testResult = ""
+
+    fun consumeWakeTest(): Boolean {
+        if (!testing || page != Page.WAKE) return false
+        testing = false
+        testResult = "Heard “Hey ${AgentSettings.assistantName(host)}” ✓"
+        return true
+    }
+
     private fun show(next: Page) {
+        testing = false
+        testResult = ""
         host.currentFocus?.let {
             host.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0)
         }
         page = next
         back.isEnabled = next != Page.HOME && next != Page.WELCOME
         update = { _, _, _ -> }
-        wakeKey = null
         root.removeAllViews()
         val scroll = ScrollView(host).apply {
             isFillViewport = true
@@ -207,7 +213,7 @@ internal class FreerideUi(
                 Page.READY -> {
                     body.space()
                     body.put(host.providerArt(), 16, -1, 216)
-                    body.put(label("Tap Start and ask Joy about your screen."))
+                    body.put(label("Tap Start and ask ${AgentSettings.assistantName(host)} about your screen."))
                     body.space()
                     body.put(host.pill("Take me home") { finishSetup() })
                 }
@@ -266,7 +272,7 @@ internal class FreerideUi(
                 AgentSettings.problem(host) != null -> "Add an API key to start"
                 !enabled -> "Enable app access to start"
                 AgentSettings.answerOnly(host) -> "Ready to listen · Questions only"
-                else -> "Ready to listen"
+                else -> if (WakeEngine.isReady()) "Listening" else "Tap Start to speak"
             }
             progress.text = if (live) listOf(task.detail, task.metricsLine(), task.planText())
                 .filter(String::isNotBlank).joinToString("\n") else ""
@@ -274,7 +280,7 @@ internal class FreerideUi(
             val wake = WakeEngine.ui(host)
             listen.isChecked = wake.checked
             listen.isEnabled = !busy && wake.canToggle
-            footer.text = if (wake.checked && wake.message.isNotBlank()) wake.message
+            footer.text = if (wake.message.isNotBlank()) wake.message
                 else "Freeride  •  v${BuildConfig.VERSION_NAME}"
         }
     }
@@ -376,36 +382,67 @@ internal class FreerideUi(
     }
 
     private fun wakeSwitch() = Switch(host).apply {
-        text = host.getString(R.string.wake_toggle)
+        text = host.getString(R.string.wake_toggle, AgentSettings.assistantName(host))
         textSize = 15f
         setTextColor(ink)
         minimumHeight = host.dp(48)
         switchPadding = host.dp(14)
         setOnClickListener {
-            if (page == Page.HOME && isChecked && WakeConfig.problem(host) != null) show(Page.WAKE)
-            else toggle(isChecked)
+            testing = false
+            testResult = ""
+            toggle(isChecked)
         }
     }
 
     private fun LinearLayout.wake() {
         val listen = wakeSwitch()
-        put(listen, 32)
+        put(label("Assistant name", 16, ink), 26)
+        val name = field("For example, Nova", AgentSettings.assistantName(host), false).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        }
+        put(name)
+        put(label("Use one or two English words. A distinctive name with several syllables works best. Your assistant will remember this name.", 14))
+        val save = host.pill("Save name") {
+            val value = name.text.toString().trim().split(Regex("\\s+")).joinToString(" ")
+            if (!WakeNames.valid(value)) {
+                name.error = "Use 2–24 English letters and up to one space. Leave out Hey."
+            } else {
+                AgentSettings.setAssistantName(host, value)
+                testing = false
+                testResult = "Saved. Say “Hey $value”."
+                host.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(name.windowToken, 0)
+                name.clearFocus()
+                WakeEngine.reloadName()
+            }
+        }
+        put(save)
+        put(listen, 20)
         val info = label("")
         put(info)
-        put(label("Picovoice AccessKey", 16, ink), 30)
-        wakeKey = field("Enter your AccessKey", prefs.getString("picovoice_key", "").orEmpty())
-        put(requireNotNull(wakeKey))
-        put(host.pill("Save Picovoice key") {
-            saveWakeKey()
+        val result = label("", 16, accent).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        put(result)
+        val test = host.pill("Test wake word", false) {
+            testing = !testing
+            testResult = ""
             refresh()
-            Toast.makeText(host, "Picovoice key saved", Toast.LENGTH_SHORT).show()
-        })
-        put(label("Hey Joyride needs a custom wake-word model included at build time. You can always use Start without it.", 14))
-        update = { live, _, _ ->
+        }
+        put(test)
+        put(label("Test here without opening a session. Listening runs offline and uses the microphone. AI sessions still need internet and your provider key.", 14))
+        put(label("From the home screen, say the phrase and wait for the chime. If Freeride is in the background, tap the notification to continue.", 14))
+        update = { live, pending, _ ->
             val state = WakeEngine.ui(host)
+            val saved = AgentSettings.assistantName(host)
+            listen.text = host.getString(R.string.wake_toggle, saved)
             listen.isChecked = state.checked
-            listen.isEnabled = state.canToggle && !live
+            listen.isEnabled = state.canToggle && !live && !pending
+            save.isEnabled = !live && !pending
             info.text = state.message.ifBlank { "Wake word is off" }
+            if (!state.checked) testing = false
+            test.isEnabled = WakeEngine.isReady() && !live && !pending
+            test.alpha = if (test.isEnabled) 1f else .45f
+            test.text = if (testing) "Cancel test" else "Test wake word"
+            result.text = if (testing) "Say “Hey $saved” now" else testResult
+            result.visibility = if (result.text.isEmpty()) View.GONE else View.VISIBLE
         }
     }
 
@@ -422,7 +459,7 @@ internal class FreerideUi(
         put(answerSwitch().apply {
             setOnCheckedChangeListener { _, on -> AgentSettings.setAnswerOnly(host, on) }
         }, 28)
-        put(label("When enabled, Joy can answer questions without controlling your phone. Screen sharing still applies."))
+        put(label("When enabled, ${AgentSettings.assistantName(host)} can answer questions without controlling your phone. Screen sharing still applies."))
         put(label("Screen & voice", 18, ink), 32)
         put(label("Your chosen provider receives screen content and spoken requests. Gemini Live streams microphone audio, screen frames and tool results to Google. Close sensitive apps before you start."))
         put(label("Your controls", 18, ink), 32)

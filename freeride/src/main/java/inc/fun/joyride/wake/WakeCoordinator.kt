@@ -1,10 +1,10 @@
 package inc.`fun`.joyride.wake
 
-/** Small seam so the wake-word lifecycle can be tested without audio hardware or Porcupine. */
+/** Small seam so the wake-word lifecycle can be tested without audio hardware. */
 interface WakeDetector {
     fun start(onWake: () -> Unit, onError: (Throwable?) -> Unit)
 
-    /** Synchronously stops capture and releases the microphone and engine. Must be idempotent. */
+    /** Synchronously stops capture and releases the microphone. Must be idempotent. */
     fun release()
 }
 
@@ -13,10 +13,10 @@ interface WakePort {
     fun persistWanted(wanted: Boolean)
     fun hasPermissions(): Boolean
 
-    /** Joyride's activity is visible, unlocked and ready to enter the existing session-start flow. */
+    /** Freeride's activity is visible, unlocked and ready to enter the existing session-start flow. */
     fun isForeground(): Boolean
 
-    /** Joyride's activity is resumed, so Android allows starting the microphone service now. */
+    /** Freeride's activity is resumed, so Android allows starting the microphone service now. */
     fun isAppVisible(): Boolean
     fun playWakeChime()
     fun enterSessionFlow()
@@ -34,7 +34,7 @@ interface WakePort {
  * One owner of the microphone handoff between the wake detector and a live session.
  *
  * The detector is released before the chime, the session-start flow, or any
- * foreground/background prompt. A live WebRTC session never shares the mic with it.
+ * foreground/background prompt. A live voice session never shares the mic with it.
  */
 class WakeCoordinator(
     private val detector: WakeDetector,
@@ -98,7 +98,7 @@ class WakeCoordinator(
     /**
      * Every entry point for a session (Start, tile, widget, wake prompt or
      * notification) passes here before asking for consent. Releasing the
-     * detector first frees the microphone for WebRTC.
+     * detector first frees the microphone for voice.
      */
     fun onSessionStartRequested() {
         handoff()
@@ -128,7 +128,7 @@ class WakeCoordinator(
         return true
     }
 
-    /** Joyride became visible: resume listening if the user still wants it. */
+    /** Freeride became visible: resume listening if the user still wants it. */
     fun onAppVisible() {
         if (!wanted) {
             port.stateChanged()
@@ -150,6 +150,15 @@ class WakeCoordinator(
         paused = false
         startListening()
         port.stateChanged()
+    }
+
+    /** Swap the detector without stopping Android's foreground service. */
+    fun reloadName() {
+        if (!listening) return
+        generation++
+        listening = false
+        detector.release()
+        onServiceReady()
     }
 
     /** The foreground service is up and its notification is posted. */

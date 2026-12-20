@@ -91,7 +91,7 @@ internal class GeminiLiveEngine(
         ui.phase("Connecting to Gemini Live…")
         emit(AgentPhase.CONNECTING, "Connecting to Gemini Live", "Connecting")
 
-        val prompt = liveSystemPrompt(env.answerOnly, env.installedApps)
+        val prompt = liveSystemPrompt(env.answerOnly, env.installedApps, AgentSettings.assistantName(env.context))
         val setup = LiveProtocol.setupMessage(model, prompt)
         val url = LiveProtocol.ENDPOINT + "?key=" + java.net.URLEncoder.encode(key, "UTF-8")
         val client = OkHttpClient.Builder()

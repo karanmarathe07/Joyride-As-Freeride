@@ -4,7 +4,7 @@ Control your Android phone by voice with Gemini, Gemini Live, OpenRouter or Groq
 
 **[Download the latest APK](https://github.com/karanmarathe07/Joyride-As-Freeride/releases/latest/download/freeride.apk)** · [Release notes and SHA-256 checksum](https://github.com/karanmarathe07/Joyride-As-Freeride/releases/latest) · [Report an issue](https://github.com/karanmarathe07/Joyride-As-Freeride/issues)
 
-## Freeride v0.2.0
+## Interface preview (v0.2.0)
 
 | Home | Settings menu | App permissions |
 | :---: | :---: | :---: |
@@ -30,7 +30,13 @@ To try an action, open **••• → Privacy & safety**, turn off **Answer que
 
 During a session, your chosen provider receives screen content and your spoken request. Gemini Live streams screen frames, microphone audio and tool results to Google and plays spoken replies. Close sensitive content before starting, including in question-only mode.
 
-The APK uses manual voice activation. The optional **Hey Joyride** wake word requires a custom Android Porcupine model at `app/src/main/assets/wake/hey_joyride_android.ppn` before building and a Picovoice AccessKey entered under **••• → Voice & wake word**. Neither is included in the published APK.
+## Offline wake word
+
+Open **••• → Voice & wake word**. Keep **Freeride** or enter a name such as **Nova** and tap **Save name**. The app remembers the name on this device and includes it in future AI sessions.
+
+Enable listening and allow microphone and notification access. Wait for **Listening**, then tap **Test wake word** and say **Hey Nova** (or **Hey Freeride** for the default). A successful test confirms detection without starting a session. For normal use, return to the home screen and say the phrase to hear the chime. With the app in the background, tap the notification to continue. Use the switch or the listening notification to turn it off.
+
+Freeride bundles the [sherpa-onnx English model](freeride/libs/README.md). Wake detection runs on your phone without a key, network connection or extra download. Listening pauses during sessions. AI sessions still require internet access and your provider key.
 
 ## Build Freeride
 

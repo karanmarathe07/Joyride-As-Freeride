@@ -11,7 +11,7 @@ internal object WakeSounds {
     private const val VOLUME = 85
     private val main = Handler(Looper.getMainLooper())
 
-    /** Short single beep when “Hey Joyride” is detected. */
+    /** Short single beep when “Hey Freeride” is detected. */
     fun chime(context: Context) = play(context, ToneGenerator.TONE_PROP_BEEP, 160)
 
     /** Two-tone acknowledgement when the live WebRTC microphone becomes active. */

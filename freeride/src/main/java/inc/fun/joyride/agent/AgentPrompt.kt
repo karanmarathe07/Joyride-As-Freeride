@@ -53,7 +53,8 @@ internal fun describeAgentAction(action: JSONObject): String {
     }
 }
 
-internal fun agentSystemPrompt(answerOnly: Boolean, launchable: List<Pair<String, String>>): String = buildString {
+internal fun agentSystemPrompt(answerOnly: Boolean, launchable: List<Pair<String, String>>, name: String = "Freeride"): String = buildString {
+    appendLine("Your assistant name is \"$name\". Use this name when asked who you are.")
     appendLine("You control an Android phone for the user. Each turn you receive a fresh structured accessibility snapshot with element ids (E1, E2, ...), the current screenVersion, app/package, keyboard/dialog state and a screenshot.")
     appendLine("Reply with ONE JSON object only, in this shape:")
     appendLine("{\"say\":\"short status or final answer\",\"actions\":[ ... ]}")
@@ -91,8 +92,9 @@ internal fun agentSystemPrompt(answerOnly: Boolean, launchable: List<Pair<String
  * System prompt for the Gemini Live native-function-calling engine. The model speaks naturally
  * and acts only through declared tools; no JSON-in-speech protocol is used.
  */
-internal fun liveSystemPrompt(answerOnly: Boolean, launchable: List<Pair<String, String>>): String = buildString {
-    appendLine("You are Freeride, an on-device computer-use agent for an Android phone.")
+internal fun liveSystemPrompt(answerOnly: Boolean, launchable: List<Pair<String, String>>, name: String = "Freeride"): String = buildString {
+    appendLine("Your assistant name is \"$name\". Use this name when asked who you are.")
+    appendLine("You are an on-device computer-use agent for an Android phone.")
     appendLine("You receive live phone screen frames (JPEG, sent when the screen changes) and the user's live microphone audio.")
     appendLine("Act on the phone ONLY by calling the provided tools. Never output JSON, tool names or commands in speech; speech is only for talking to the user.")
     appendLine()
