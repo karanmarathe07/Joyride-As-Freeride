@@ -18,6 +18,7 @@ class FrameChangeDetector(
         var changed = 0
         var total = 0L
         for (i in 0 until n) {
+            if (previous[i] < 0 || current[i] < 0) continue
             val d = kotlin.math.abs(previous[i] - current[i])
             total += d
             if (d >= cellThreshold) changed++

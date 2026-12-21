@@ -85,6 +85,7 @@ class AgentForeground : Service() {
     private var runtime: ScreenRuntime? = null
     private var controller: DeviceController? = null
     private var env: SessionEnv? = null
+    private val island = inc.`fun`.joyride.island.IslandSession()
     private val interruption = InterruptionState()
     private var target: SkydiveWindows.Target? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -116,7 +117,6 @@ class AgentForeground : Service() {
             main.post {
                 if (active !== this@AgentForeground) return@post
                 failPending = true
-                controls?.announce(text)
                 Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
                 status(text)
                 val base = _progress.value
@@ -125,6 +125,7 @@ class AgentForeground : Service() {
                     detail = text.take(140),
                     updatedAt = SystemClock.elapsedRealtime(),
                 )
+                controls?.updateProgress(_progress.value)
                 main.postDelayed({ end(text) }, 3500)
             }
         }
@@ -134,9 +135,9 @@ class AgentForeground : Service() {
         }
 
         override fun onProgress(progress: TaskProgress) {
-            _progress.value = progress
             main.post {
-                if (active !== this@AgentForeground) return@post
+                if (active !== this@AgentForeground || failPending) return@post
+                _progress.value = progress
                 controls?.updateProgress(progress)
                 status(progress.oneLine())
             }
@@ -183,18 +184,6 @@ class AgentForeground : Service() {
         val projectionData = if (Build.VERSION.SDK_INT >= 33)
             intent?.getParcelableExtra("projection", Intent::class.java)
         else intent?.getParcelableExtra<Intent>("projection")
-        val access = SkydiveWindows.instance
-        if (access == null || projectionData == null) {
-            Toast.makeText(
-                applicationContext,
-                "Turn on Freeride Controls in Accessibility and try again.", Toast.LENGTH_LONG,
-            ).show()
-            WakeEngine.onSessionEnded(applicationContext)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        ax = access
-        ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW),
@@ -210,6 +199,19 @@ class AgentForeground : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val access = SkydiveWindows.instance
+        if (access == null || projectionData == null) {
+            Toast.makeText(
+                applicationContext,
+                "Turn on Freeride Controls in Accessibility and try again.", Toast.LENGTH_LONG,
+            ).show()
+            WakeEngine.onSessionEnded(applicationContext)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        ax = access
+        ax.dismissEndAlert()
         current.value = this
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
@@ -226,7 +228,11 @@ class AgentForeground : Service() {
             val model = AgentSettings.model(applicationContext, provider.id)
             val key = AgentSettings.apiKey(applicationContext, provider.id)
             val installed = launchableApps(applicationContext)
-            val overlays = SkydiveOverlays(ax, 4000L) { end() }
+            val overlays = SkydiveOverlays(ax, 4000L, island, {
+                island.paused.value = !island.paused.value
+                interruption.interruptForced()
+                gesture?.cancel()
+            }) { end() }
             controls = overlays
             val gestures = SkydiveGesture(ax, screen, overlays, 8000L)
             gesture = gestures
@@ -234,12 +240,12 @@ class AgentForeground : Service() {
             val projectionManager = getSystemService(MediaProjectionManager::class.java)!!
             val projection = projectionManager.getMediaProjection(Activity.RESULT_OK, projectionData)
                 ?: throw IllegalStateException("No screen capture")
-            val cap = ScreenCapture(applicationContext, projection) {
+            val cap = ScreenCapture(applicationContext, projection, island::mask) {
                 main.post { end("Screen sharing stopped") }
             }
             capture = cap
             cap.start()
-            val device = DeviceController(ax, overlays, gestures, interruption) { name -> openApp(name) }
+            val device = DeviceController(ax, overlays, gestures, interruption, island) { name -> openApp(name) }
             controller = device
             val screenRuntime = ScreenRuntime(
                 context = applicationContext,
@@ -253,6 +259,7 @@ class AgentForeground : Service() {
             val budget = if (live) TaskBudget(maxDurationMs = Long.MAX_VALUE) else TaskBudget()
             val memory = TaskMemory(budget, SystemClock.elapsedRealtime()) { SystemClock.elapsedRealtime() }
             val executor = ActionExecutor(
+                island = island,
                 runtime = screenRuntime,
                 controller = device,
                 memory = memory,
@@ -265,6 +272,7 @@ class AgentForeground : Service() {
                 selfPackages = setOf(packageName),
             )
             val sessionEnv = SessionEnv(
+                island = island,
                 context = applicationContext,
                 capture = cap,
                 runtime = screenRuntime,
@@ -350,7 +358,7 @@ class AgentForeground : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::ax.isInitialized) observe()
+        if (::ax.isInitialized) { observe(); controls?.island?.redraw() }
     }
 
     /** Updates overlay target visibility and capture size after window/config changes. */

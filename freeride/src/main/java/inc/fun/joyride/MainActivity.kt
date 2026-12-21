@@ -171,7 +171,7 @@ class MainActivity : ComponentActivity() {
         super.onActivityResult(code, result, data)
         if (code != REQUEST_SCREEN || !pendingStart) return
         pendingStart = false
-        if (result == Activity.RESULT_OK && data != null && !live && controlsEnabled) {
+        if (result == Activity.RESULT_OK && data != null && !live && SkydiveWindows.instance != null) {
             try {
                 startForegroundService(Intent(this, AgentForeground::class.java).putExtra("projection", data))
                 message = ""
@@ -179,8 +179,8 @@ class MainActivity : ComponentActivity() {
                 message = "Could not start the session. Try again."
                 WakeEngine.onSessionHalted(this)
             }
-        } else if (result == Activity.RESULT_OK && !controlsEnabled) {
-            message = "Turn on Freeride Controls in Accessibility settings first."
+        } else if (result == Activity.RESULT_OK && SkydiveWindows.instance == null) {
+            message = "FreeRide Controls disconnected. Reconnect it in Accessibility settings."
             WakeEngine.onSessionHalted(this)
         } else {
             // Consent cancelled. Resume listening if it is still on.

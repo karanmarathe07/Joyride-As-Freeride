@@ -228,7 +228,7 @@ internal class GeminiLiveEngine(
                         Log.w(IncrementalExecutor.TAG, "session_ready capture failed: ${e.javaClass.simpleName}")
                     }
                 }
-                val player = LiveAudioPlayer()
+                val player = LiveAudioPlayer(env.island)
                 player.start(this)
                 val streamer = VideoStreamer(socket)
                 val local = IncrementalExecutor(
@@ -243,6 +243,7 @@ internal class GeminiLiveEngine(
                 val realtimeTicker = launch {
                     while (isActive) {
                         delay(90)
+                        if (env.island.speaker.value >= 0) player.isIdle()
                         local.onTick()
                     }
                 }
@@ -641,6 +642,7 @@ internal class GeminiLiveEngine(
                     delay(10)
                     continue
                 }
+                if (env.island.muted) { env.island.mic.value = -1; continue }
                 var peak = 0
                 var j = 0
                 for (i in 0 until read) {
@@ -650,6 +652,7 @@ internal class GeminiLiveEngine(
                     bytes[j++] = ((v shr 8) and 0xFF).toByte()
                 }
                 inc.`fun`.joyride.art.VoiceLevel.sample(peak)
+                env.island.microphone(shorts, read, AUDIO_RATE)
                 val pcm = if (read == samples) bytes else bytes.copyOf(j)
                 val message = LiveProtocol.realtimeAudioBase64(Base64.encodeToString(pcm, Base64.NO_WRAP))
                 if (!socket.send(message.toString())) break
@@ -659,6 +662,7 @@ internal class GeminiLiveEngine(
         } catch (_: Exception) {
             events.trySend(Event.Failed("Microphone stream stopped."))
         } finally {
+            env.island.mic.value = -1
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
         }

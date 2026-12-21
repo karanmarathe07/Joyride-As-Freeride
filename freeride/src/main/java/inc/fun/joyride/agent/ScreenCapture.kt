@@ -36,6 +36,7 @@ data class Frame(
 class ScreenCapture(
     private val context: Context,
     private val projection: MediaProjection,
+    private val overlayMask: (Bitmap) -> android.graphics.Rect? = { null },
     private val onEnded: () -> Unit,
 ) : AutoCloseable {
     companion object {
@@ -122,7 +123,8 @@ class ScreenCapture(
                 val cropped = if (paddedWidth != image.width)
                     Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height) else bitmap
                 try {
-                    val signature = fingerprint(cropped)
+                    val mask = overlayMask(cropped)
+                    val signature = fingerprint(cropped, mask)
                     val stream = ByteArrayOutputStream(65_536)
                     if (!cropped.compress(Bitmap.CompressFormat.JPEG, QUALITY, stream)) return
                     val frame = Frame(
@@ -148,13 +150,19 @@ class ScreenCapture(
         }
     }
 
-    private fun fingerprint(bitmap: Bitmap): FrameSignature? = runCatching {
+    private fun fingerprint(bitmap: Bitmap, mask: android.graphics.Rect?): FrameSignature? = runCatching {
         val grid = FrameSignature.GRID
         val scaled = Bitmap.createScaledBitmap(bitmap, grid, grid, true)
         try {
             val pixels = IntArray(FrameSignature.CELLS)
             scaled.getPixels(pixels, 0, grid, 0, 0, grid, grid)
-            FrameSignature.fromPixels(pixels)
+            FrameSignature.fromPixels(pixels).also { sig ->
+                if (mask != null) for (y in 0 until grid) for (x in 0 until grid) {
+                    if (x * bitmap.width / grid < mask.right && (x+1) * bitmap.width / grid > mask.left &&
+                        y * bitmap.height / grid < mask.bottom && (y+1) * bitmap.height / grid > mask.top)
+                        sig.cells[y*grid+x] = -1
+                }
+            }
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }

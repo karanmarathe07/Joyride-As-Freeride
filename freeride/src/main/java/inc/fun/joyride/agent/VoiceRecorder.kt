@@ -21,7 +21,7 @@ object VoiceRecorder {
     private const val SPEECH_RMS = 1200.0
 
     @SuppressLint("MissingPermission")
-    suspend fun record(): ByteArray = withContext(Dispatchers.IO) {
+    internal suspend fun record(island: inc.`fun`.joyride.island.IslandSession): ByteArray = withContext(Dispatchers.IO) {
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val samples = maxOf(min / 2, RATE / 10)
         val recorder = try {
@@ -46,6 +46,7 @@ object VoiceRecorder {
                 coroutineContext.ensureActive()
                 val read = recorder.read(shorts, 0, shorts.size)
                 if (read <= 0) continue
+                if (island.muted) { island.mic.value = -1; continue }
                 val now = System.currentTimeMillis()
                 var sum = 0.0
                 var peak = 0.0
@@ -55,6 +56,7 @@ object VoiceRecorder {
                     if (abs(value) > peak) peak = abs(value)
                 }
                 inc.`fun`.joyride.art.VoiceLevel.sample(peak.toInt())
+                island.microphone(shorts, read, RATE)
                 val voiced = sqrt(sum / read) > SPEECH_RMS || peak > 3000.0
                 if (speechAt == 0L) {
                     if (voiced) {
@@ -72,6 +74,7 @@ object VoiceRecorder {
                 }
             }
         } finally {
+            island.mic.value = -1
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
         }

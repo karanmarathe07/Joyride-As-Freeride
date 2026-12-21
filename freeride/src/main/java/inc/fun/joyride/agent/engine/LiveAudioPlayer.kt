@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
  * Low-latency streaming player for Gemini Live's 24 kHz mono PCM16 audio output.
  * Chunks are written on a dedicated IO coroutine so the Live event loop never blocks.
  */
-internal class LiveAudioPlayer : AutoCloseable {
+internal class LiveAudioPlayer(private val island: inc.`fun`.joyride.island.IslandSession) : AutoCloseable {
     private val queue = Channel<ByteArray>(Channel.UNLIMITED)
     @Volatile private var track: AudioTrack? = null
     @Volatile private var lastWriteAt = 0L
@@ -69,6 +69,7 @@ internal class LiveAudioPlayer : AutoCloseable {
                             audioTrack.write(chunk, offset, chunk.size - offset, AudioTrack.WRITE_BLOCKING)
                         }.getOrDefault(0)
                         if (written <= 0) break
+                        island.playback(chunk, offset, written, LiveProtocol.AUDIO_OUTPUT_RATE)
                         offset += written
                     }
                     lastWriteAt = SystemClock.elapsedRealtime()
@@ -92,6 +93,7 @@ internal class LiveAudioPlayer : AutoCloseable {
 
     /** Drops queued audio immediately, used for barge-in/interruption. */
     fun flush() {
+        island.speaker.value = -1
         while (queue.tryReceive().isSuccess) Unit
         val audioTrack = track ?: return
         runCatching {
@@ -107,12 +109,15 @@ internal class LiveAudioPlayer : AutoCloseable {
         val empty = runCatching { queue.isEmpty }.getOrDefault(true)
         if (!empty) return false
         val last = lastWriteAt
-        return last == 0L || SystemClock.elapsedRealtime() - last >= 520L
+        val idle = last == 0L || SystemClock.elapsedRealtime() - last >= 520L
+        if (idle) island.speaker.value = -1
+        return idle
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        island.speaker.value = -1
         queue.close()
         job?.cancel()
         job = null

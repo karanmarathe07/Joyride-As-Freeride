@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
  */
 internal class SessionEnv(
     val context: Context,
+    val island: inc.`fun`.joyride.island.IslandSession,
     val capture: ScreenCapture,
     val runtime: ScreenRuntime,
     val controller: DeviceController,
