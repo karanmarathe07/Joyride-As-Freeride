@@ -15,6 +15,9 @@ interface AgentUi {
     fun onProgress(progress: TaskProgress)
     /** Shows an interactive confirmation card and suspends until the user taps Confirm or Cancel. */
     suspend fun confirm(title: String, detail: String): Boolean
+    suspend fun continueSession(minutes: Int): Boolean =
+        confirm("Session ending soon", "Continue for another $minutes minutes?")
+
     /** Shows non-interactive guidance marks; returns true when the overlay accepted them. */
     fun showGuidance(action: GuidanceAction): Boolean
 }

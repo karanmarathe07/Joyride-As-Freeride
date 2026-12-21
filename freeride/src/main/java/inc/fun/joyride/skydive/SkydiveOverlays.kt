@@ -102,6 +102,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         pointer.point(x, y, press, travelMs)
     }
 
+    fun clearInk() = ink.clear()
+
     fun targetChanged(available: Boolean) {
         ink.clear()
         pointer.targetChanged(available)
@@ -130,7 +132,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         }
     }
 
-    fun confirm(title: String, detail: String, onResult: (Boolean) -> Unit): ConfirmationHandle? {
+    fun confirm(title: String, detail: String, positiveLabel: String = "Confirm", negativeLabel: String = "Cancel", onResult: (Boolean) -> Unit): ConfirmationHandle? {
         if (layer.parent == null) return null
         confirmation?.close()
         hideStop()
@@ -178,8 +180,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
             minimumHeight = dp(44)
             setPadding(dp(18), 0, dp(18), 0)
         }
-        val cancel = cardButton("Cancel", primary = false)
-        val confirmButton = cardButton("Confirm", primary = true)
+        val cancel = cardButton(negativeLabel, primary = false)
+        val confirmButton = cardButton(positiveLabel, primary = true)
         buttonRow.addView(cancel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             marginEnd = dp(8)
         })

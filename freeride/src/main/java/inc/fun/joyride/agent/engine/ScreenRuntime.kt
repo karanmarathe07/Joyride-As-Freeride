@@ -27,6 +27,8 @@ data class ScreenState(
     val profileHints: String,
     val capturedAtUptime: Long,
     val ocrAttempted: Boolean = false,
+    /** Accessibility event counter at capture time; lets callers detect a dirty/stale snapshot. */
+    val eventCount: Long = 0L,
 ) {
     val snapshot: ScreenSnapshot get() = captured.snapshot
     fun node(elementId: String): AccessibilityNodeInfo? = captured.nodes[elementId]
@@ -115,6 +117,7 @@ class ScreenRuntime(
             profileHints = hints,
             capturedAtUptime = SystemClock.elapsedRealtime(),
             ocrAttempted = false,
+            eventCount = events.get(),
         )
     }
 
@@ -152,6 +155,7 @@ class ScreenRuntime(
             profileHints = hints,
             capturedAtUptime = SystemClock.elapsedRealtime(),
             ocrAttempted = ocrAttempted,
+            eventCount = events.get(),
         )
         _state.value = result
         result

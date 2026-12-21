@@ -123,6 +123,7 @@ data class GuidanceAction(
     val points: List<Pair<Double, Double>> = emptyList(),
     val clear: Boolean = false,
     val color: String = "blue",
+    val shape: String = "freehand",
 ) : AgentAction {
     override fun loopKey(): String = "guidance"
     override fun summary(): String = when {
@@ -326,7 +327,13 @@ object ActionParser {
         val clear = optBool(a, "clear")
         val points = ArrayList<Pair<Double, Double>>()
         val arr = a.optJSONArray("points") ?: a.optJSONArray("xy")
-        if (arr != null) {
+        if (arr?.opt(0) is Number) {
+            for (i in 0 until minOf(arr.length() - 1, 120) step 2) {
+                val x = arr.optDouble(i)
+                val y = arr.optDouble(i + 1)
+                if (validNormalized(x) && validNormalized(y)) points += x to y
+            }
+        } else if (arr != null) {
             for (i in 0 until minOf(arr.length(), 60)) {
                 val pair = arr.optJSONArray(i)
                 if (pair != null && pair.length() >= 2) {
@@ -342,20 +349,26 @@ object ActionParser {
             }
         }
         // Legacy label/point with x,y.
-        if (points.isEmpty() && text.isNotEmpty()) {
+        if (points.isEmpty()) {
             val x = optNumber(a, "x")
             val y = optNumber(a, "y")
             if (x != null && y != null && validNormalized(x) && validNormalized(y)) points += x to y
         }
-        val hasLegacyDraw = rawName in setOf("draw", "ink") || a.has("points") || a.has("xy")
-        if (points.isEmpty() && !(clear || text.isNotEmpty() || hasLegacyDraw)) {
+        val shape = a.optString("shape", "freehand").lowercase()
+        if (points.isEmpty() && !(clear || text.isNotEmpty())) {
             return ParseResult.Error("Guidance needs text or at least one point.", rawName)
         }
-        if (hasLegacyDraw && rawName in setOf("draw", "ink") && points.size < 2) {
+        if (!clear && shape !in setOf("freehand", "ellipse", "rectangle", "arrow", "star", "parachute")) {
+            return ParseResult.Error("Unknown drawing shape.", rawName)
+        }
+        if (!clear && shape != "freehand" && points.size != 2) {
+            return ParseResult.Error("A shape needs exactly two points.", rawName)
+        }
+        if (!clear && rawName in setOf("draw", "ink") && points.size < 2) {
             return ParseResult.Error("Drawing needs at least two points.", rawName)
         }
-        val color = a.optString("color", "blue").lowercase().takeIf { it in setOf("blue", "red", "green", "white") } ?: "blue"
-        return ParseResult.Ok(GuidanceAction(text = text, points = points, clear = clear, color = color))
+        val color = a.optString("color", "blue").lowercase().takeIf { it in setOf("blue", "red", "green", "white", "yellow", "cyan", "magenta", "black") || it.matches(Regex("#[0-9a-f]{6}")) } ?: "blue"
+        return ParseResult.Ok(GuidanceAction(text = text, points = points, clear = clear, color = color, shape = shape))
     }
 
     private fun parsePlan(a: JSONObject, rawName: String): ParseResult {

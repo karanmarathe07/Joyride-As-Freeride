@@ -213,11 +213,9 @@ class MainActivity : ComponentActivity() {
     internal fun canWakeStart(): Boolean =
         !live && !pendingStart && !isFinishing && !isDestroyed
 
+    internal fun consumeWakeTest() = ui.consumeWakeTest()
+
     internal fun onWakeDetected() {
-        if (ui.consumeWakeTest()) {
-            WakeEngine.onSessionHalted(this)
-            return
-        }
         if (!startSession() && !live && !pendingStart) WakeEngine.onSessionHalted(this)
     }
 
@@ -246,6 +244,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        ui.cancelWakeTest()
         visible.compareAndSet(this, null)
         super.onPause()
     }

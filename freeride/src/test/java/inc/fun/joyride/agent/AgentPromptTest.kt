@@ -55,6 +55,18 @@ class AgentPromptTest {
         assertEquals("mystery", describeAgentAction(JSONObject("""{"type":"mystery"}""")))
     }
 
+    @Test fun appPromptListTruncatesOnlyForDisplay() {
+        val all = (1..130).map { "App$it" to "com.example.app$it" }
+        val shown = appPromptList(all, limit = 120)
+        assertTrue(shown.contains("App1 (com.example.app1)"))
+        assertTrue(shown.contains("App120 (com.example.app120)"))
+        assertTrue(!shown.contains("App121"))
+        assertTrue(shown.endsWith("…"))
+        // The full launchable list stays intact for local/cloud app resolution.
+        assertEquals(130, all.size)
+        assertEquals(all.joinToString(", ") { "${it.first} (${it.second})" }, appPromptList(all, limit = 200))
+    }
+
     @Test fun promptsMentionSafetyRulesAndAnswerOnly() {
         val rest = agentSystemPrompt(answerOnly = false, launchable = listOf("Maps" to "com.google.android.apps.maps"))
         assertTrue(rest.contains("screenVersion"))

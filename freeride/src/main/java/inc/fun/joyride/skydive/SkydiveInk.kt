@@ -65,10 +65,7 @@ internal class SkydiveInk @JvmOverloads constructor(
         }
         val now = clock()
         if (text.isEmpty()) {
-            val stroke = Path().apply {
-                moveTo(pixels[0], pixels[1])
-                for (i in 2 until pixels.size step 2) lineTo(pixels[i], pixels[i+1])
-            }
+            val stroke = strokePath(pixels, params.optString("shape"), thickness)
             if ((1 until pixels.size step 2).all { pixels[it] + thickness/2 <= safeTop }) return false
             marks.addStroke(pen(stroke, pixels, color, thickness), now)
         } else {
@@ -79,6 +76,65 @@ internal class SkydiveInk @JvmOverloads constructor(
         scheduleExpiry()
         invalidate()
         return true
+    }
+
+    private fun strokePath(xy: FloatArray, shape: String, thickness: Float) = Path().apply {
+        val x = xy[0]
+        val y = xy[1]
+        if (xy.size != 4 || shape == "freehand" || shape.isEmpty()) {
+            moveTo(x, y)
+            for (i in 2 until xy.size step 2) lineTo(xy[i], xy[i + 1])
+            return@apply
+        }
+        val endX = xy[2]
+        val endY = xy[3]
+        val box = RectF(x, y, endX, endY).apply { sort() }
+        when (shape) {
+            "ellipse" -> addOval(box, Path.Direction.CW)
+            "rectangle" -> addRect(box, Path.Direction.CW)
+            "parachute" -> {
+                val seam = box.top + box.height() * 0.48f
+                val middle = box.centerX()
+                moveTo(box.left, seam)
+                cubicTo(box.left, box.top - box.height() * 0.12f,
+                    box.right, box.top - box.height() * 0.12f, box.right, seam)
+                for (panel in 3 downTo 1) {
+                    val left = box.left + box.width() * (panel - 1) / 3
+                    quadTo(left + box.width() / 6, seam - box.height() * 0.12f, left, seam)
+                }
+                for (line in 0..3) {
+                    moveTo(box.left + box.width() * line / 3, seam)
+                    lineTo(middle, box.top + box.height() * 0.85f)
+                }
+                addCircle(middle, box.top + box.height() * 0.92f,
+                    minOf(box.width(), box.height()) * 0.065f, Path.Direction.CW)
+            }
+            "star" -> {
+                for (i in 0 until 10) {
+                    val angle = Math.PI * (i / 5.0 - 0.5)
+                    val radius = if (i % 2 == 0) 0.5f else 0.21f
+                    val px = box.centerX() + box.width() * radius * kotlin.math.cos(angle).toFloat()
+                    val py = box.centerY() + box.height() * radius * kotlin.math.sin(angle).toFloat()
+                    if (i == 0) moveTo(px, py) else lineTo(px, py)
+                }
+                close()
+            }
+            "arrow" -> {
+                moveTo(x, y)
+                lineTo(endX, endY)
+                val dx = endX - x
+                val dy = endY - y
+                val length = kotlin.math.hypot(dx, dy)
+                if (length > 0f) {
+                    val scale = minOf(length * 0.4f, maxOf(12 * d, 4 * thickness)) / length
+                    val hx = dx * scale
+                    val hy = dy * scale
+                    moveTo(endX - hx - hy / 2, endY - hy + hx / 2)
+                    lineTo(endX, endY)
+                    lineTo(endX - hx + hy / 2, endY - hy - hx / 2)
+                }
+            }
+        }
     }
 
     private fun pen(path: Path, xy: FloatArray, tint: Int, thickness: Float): (Canvas) -> Unit {

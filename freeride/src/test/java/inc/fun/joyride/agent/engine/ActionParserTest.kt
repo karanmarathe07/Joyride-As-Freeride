@@ -193,6 +193,13 @@ class ActionParserTest {
             ),
         ) as GuidanceAction
         assertEquals(2, draw.points.size)
+        val arrow = ok(ActionParser.parseToolCall("show_guidance",
+            JSONObject("""{"shape":"arrow","xy":[50,75,800,950],"color":"#ff8844"}"""))) as GuidanceAction
+        assertEquals("arrow", arrow.shape)
+        assertEquals(listOf(50.0 to 75.0, 800.0 to 950.0), arrow.points)
+        assertEquals("#ff8844", arrow.color)
+        err(ActionParser.parseToolCall("show_guidance", JSONObject("""{"shape":"star","points":[[5,5]]}""")))
+        assertTrue((ok(ActionParser.parseJsonAction(JSONObject("""{"type":"draw","clear":true}"""))) as GuidanceAction).clear)
         err(ActionParser.parseJsonAction(JSONObject("""{"type":"draw","points":[[0,0]]}""")))
         err(ActionParser.parseToolCall("show_guidance", JSONObject("""{}""")))
     }

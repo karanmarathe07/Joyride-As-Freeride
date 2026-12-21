@@ -149,7 +149,8 @@ object ToolCatalog {
             "text" to str("Optional note/label to show to the user."),
             "points" to pointsSchema,
             "clear" to bool("Clear existing guidance marks."),
-            "color" to str("Ink color for drawn points.", listOf("blue", "red", "green", "white")),
+            "color" to str("Ink color, e.g. blue, yellow or #ff8844."),
+            "shape" to str("Freehand uses ordered points. For ellipse, rectangle, star or parachute give two opposite corners. For arrow give tail and tip.", listOf("freehand", "ellipse", "rectangle", "arrow", "star", "parachute")),
         )
         return fn("show_guidance", "Show non-interactive visual guidance to the user (caption, label or ink line). Does not touch apps.", schema(props))
     }

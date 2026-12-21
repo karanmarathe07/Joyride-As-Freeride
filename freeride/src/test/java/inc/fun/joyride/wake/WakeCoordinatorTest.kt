@@ -42,6 +42,8 @@ class WakeCoordinatorTest {
         var foreground = true
         var appVisible = true
         var serviceAccepted = true
+        var testing = false
+        override fun consumeTest() = testing.also { testing = false }
         var chimes = 0
         var enters = 0
         var notifications = 0
@@ -115,6 +117,22 @@ class WakeCoordinatorTest {
     }
 
     @Test
+    fun testOnlyConsumesFirstMatchAndSecondStartsSession() {
+        val (detector, port, coordinator) = fresh()
+        coordinator.startListening(detector)
+        port.testing = true
+        detector.fireWake()
+        assertEquals(1, port.chimes)
+        assertEquals(0, port.enters)
+        assertEquals(0, port.stops)
+        assertEquals(1, port.starts)
+        assertTrue(coordinator.listening)
+        detector.fireWake()
+        assertEquals(2, port.chimes)
+        assertEquals(1, port.enters)
+    }
+
+    @Test
     fun renameDropsOldCallbacksWithoutRestartingService() {
         val (detector, port, coordinator) = fresh()
         coordinator.reloadName()
@@ -173,7 +191,12 @@ class WakeCoordinatorTest {
         assertEquals(1, port.chimes)
         assertTrue(coordinator.pendingWake)
         assertFalse(coordinator.sessionFlow)
+        assertTrue(coordinator.listening)
+        detector.fireWake()
+        assertEquals(2, port.notifications)
+        assertTrue(coordinator.onWakeNotificationOpened())
         assertFalse(coordinator.listening)
+        assertFalse(coordinator.onWakeNotificationOpened())
     }
 
     @Test

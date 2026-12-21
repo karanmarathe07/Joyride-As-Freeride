@@ -8,8 +8,13 @@ internal object WakeNames {
 
     fun keywords(name: String, vocabulary: Map<String, Double>): String {
         require(valid(name))
-        val phrases = if (name.replace(" ", "").equals(DEFAULT, true))
-            listOf("FREERIDE", "FREE RIDE", "FREE RID") else listOf(name.uppercase())
+        val word = name.uppercase()
+        val phrases = when {
+            word.replace(" ", "") == DEFAULT.uppercase() -> listOf("FREERIDE", "FREE RIDE", "FREE RID")
+            // The English model often spells a final /i/ as IE, or uses a single consonant.
+            word.endsWith("GGY") -> listOf(word, word.dropLast(1) + "IE", word.dropLast(2) + "Y")
+            else -> listOf(word)
+        }
         return phrases.joinToString("/") { phrase ->
             ("HEY $phrase").split(' ').joinToString(" ") { segment("▁$it", vocabulary) } + " @wake"
         }

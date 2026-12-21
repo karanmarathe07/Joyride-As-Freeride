@@ -64,6 +64,8 @@ data class TaskProgress(
         if (actions > 0) parts += "$actions step" + if (actions == 1) "" else "s"
         if (lastLatencyMs > 0) parts += String.format(java.util.Locale.US, "%.2fs last", lastLatencyMs / 1000.0)
         if (elapsedMs > 0) parts += String.format(java.util.Locale.US, "%.1fs", elapsedMs / 1000.0)
+        val realtime = inc.`fun`.joyride.agent.realtime.RealtimeMetrics.overlayLine()
+        if (realtime.isNotBlank()) parts += realtime
         return parts.joinToString(" · ")
     }
 

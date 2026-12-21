@@ -34,7 +34,11 @@ During a session, your chosen provider receives screen content and your spoken r
 
 Open **••• → Voice & wake word**. Keep **Freeride** or enter a name such as **Nova** and tap **Save name**. The app remembers the name on this device and includes it in future AI sessions.
 
-Enable listening and allow microphone and notification access. Wait for **Listening**, then tap **Test wake word** and say **Hey Nova** (or **Hey Freeride** for the default). A successful test confirms detection without starting a session. For normal use, return to the home screen and say the phrase to hear the chime. With the app in the background, tap the notification to continue. Use the switch or the listening notification to turn it off.
+Enable listening and allow microphone and notification access. Wait for **Listening**, then say **Hey Nova** (or **Hey Freeride** for the default). Approve Android screen sharing when prompted. In the background, tap the wake notification to continue. Use the switch or the listening notification to turn it off.
+
+If the bars move but the phrase is missed, tap **Teach my voice**. Say the phrase twice when prompted, with a pause between repetitions. The app stores two numerical sound patterns locally without saving recordings. Tap **Forget voice** or change the name to remove them. Similar sounds may also activate the listener.
+
+Training returns to normal listening automatically. **Test once without starting** checks a single match and then returns to normal listening. Say the phrase again to start a session.
 
 Freeride bundles the [sherpa-onnx English model](freeride/libs/README.md). Wake detection runs on your phone without a key, network connection or extra download. Listening pauses during sessions. AI sessions still require internet access and your provider key.
 

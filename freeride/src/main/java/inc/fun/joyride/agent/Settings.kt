@@ -82,6 +82,16 @@ object AgentSettings {
     fun setAnswerOnly(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("answer_only", value).apply()
 
+    val sessionDurations = listOf(3, 5, 10, 20, 30, 60)
+
+    fun sessionMinutes(context: Context): Int =
+        prefs(context).getInt("session_minutes", 10).takeIf { it in sessionDurations } ?: 10
+
+    fun setSessionMinutes(context: Context, minutes: Int) {
+        require(minutes in sessionDurations)
+        prefs(context).edit().putInt("session_minutes", minutes).apply()
+    }
+
     fun assistantName(context: Context): String =
         prefs(context).getString("assistant_name", null)?.takeIf(WakeNames::valid) ?: WakeNames.DEFAULT
 

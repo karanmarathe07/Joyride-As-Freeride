@@ -9,8 +9,8 @@ android {
         applicationId = "inc.fun.joyride.free"
         minSdk = 30
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 9
+        versionName = "0.4.1"
         ndk { abiFilters += "arm64-v8a" }
     }
     sourceSets.named("main") {

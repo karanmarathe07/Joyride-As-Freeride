@@ -16,6 +16,7 @@ import inc.`fun`.joyride.agent.engine.AgentPhase
 import inc.`fun`.joyride.art.*
 import inc.`fun`.joyride.wake.WakeEngine
 import inc.`fun`.joyride.wake.WakeNames
+import inc.`fun`.joyride.wake.PersonalWake
 
 private enum class Page(val title: String) {
     WELCOME("Welcome"), PROVIDER("AI provider"), MODEL("Model settings"),
@@ -164,14 +165,21 @@ internal class FreerideUi(
     private var testing = false
     private var testResult = ""
 
+    fun cancelWakeTest() {
+        testing = false
+        testResult = ""
+        PersonalWake.cancel()
+    }
+
     fun consumeWakeTest(): Boolean {
         if (!testing || page != Page.WAKE) return false
         testing = false
-        testResult = "Heard “Hey ${AgentSettings.assistantName(host)}” ✓"
+        testResult = "Heard “Hey ${AgentSettings.assistantName(host)}” ✓ Test complete. Say it again to start a session."
         return true
     }
 
     private fun show(next: Page) {
+        if (page == Page.WAKE) PersonalWake.cancel()
         testing = false
         testResult = ""
         host.currentFocus?.let {
@@ -264,15 +272,16 @@ internal class FreerideUi(
             providerButton.visibility = if (busy) View.GONE else View.VISIBLE
             val task = AgentForeground.progress.value
             val listening = live && task.phase == AgentPhase.LISTENING
-            bars.visibility = if (listening) View.VISIBLE else View.GONE
+            bars.visibility = if (listening || (!busy && WakeEngine.isReady())) View.VISIBLE else View.GONE
             status.text = when {
                 live -> if (task.phase == AgentPhase.IDLE) "Connecting…" else task.phaseLabel()
                 pending -> "Starting session…"
                 message.isNotBlank() -> message
                 AgentSettings.problem(host) != null -> "Add an API key to start"
                 !enabled -> "Enable app access to start"
-                AgentSettings.answerOnly(host) -> "Ready to listen · Questions only"
-                else -> if (WakeEngine.isReady()) "Listening" else "Tap Start to speak"
+                WakeEngine.isReady() -> "Say “Hey ${AgentSettings.assistantName(host)}”"
+                AgentSettings.answerOnly(host) -> "Tap Start · Questions only"
+                else -> "Tap Start to speak"
             }
             progress.text = if (live) listOf(task.detail, task.metricsLine(), task.planText())
                 .filter(String::isNotBlank).joinToString("\n") else ""
@@ -344,6 +353,21 @@ internal class FreerideUi(
             android.app.AlertDialog.Builder(host).setTitle("Model ID")
                 .setItems(provider.models.toTypedArray()) { _, i -> model.setText(provider.models[i]) }.show()
         })
+        var sessionMinutes = AgentSettings.sessionMinutes(host)
+        put(label("Live session duration", 15, ink), 18)
+        val duration = host.pill("$sessionMinutes minutes", false) {}
+        duration.setOnClickListener {
+            val choices = AgentSettings.sessionDurations
+            android.app.AlertDialog.Builder(host).setTitle("Live session duration")
+                .setSingleChoiceItems(choices.map { "$it minutes" }.toTypedArray(),
+                    choices.indexOf(sessionMinutes)) { dialog, index ->
+                    sessionMinutes = choices[index]
+                    duration.text = "$sessionMinutes minutes"
+                    dialog.dismiss()
+                }.show()
+        }
+        put(duration)
+        put(label("A Continue session button appears 30 seconds before time runs out. Live reconnects automatically after temporary connection drops.", 14))
         val only = answerSwitch()
         put(only, 18)
         put(label("During sessions, screen content and voice go to your provider. Gemini Live streams both continuously.", 14))
@@ -357,6 +381,7 @@ internal class FreerideUi(
                 AgentSettings.setModel(host, provider.id, model.text.toString())
                 AgentSettings.setProvider(host, provider.id)
                 AgentSettings.setAnswerOnly(host, only.isChecked)
+                AgentSettings.setSessionMinutes(host, sessionMinutes)
                 MainActivity.update("")
                 if (setup) show(if (enabled) Page.READY else Page.ACCESS) else home()
             }
@@ -407,6 +432,7 @@ internal class FreerideUi(
             if (!WakeNames.valid(value)) {
                 name.error = "Use 2–24 English letters and up to one space. Leave out Hey."
             } else {
+                if (AgentSettings.assistantName(host) != value) PersonalWake.forget()
                 AgentSettings.setAssistantName(host, value)
                 testing = false
                 testResult = "Saved. Say “Hey $value”."
@@ -419,16 +445,37 @@ internal class FreerideUi(
         put(listen, 20)
         val info = label("")
         put(info)
+        val meter = VoiceBars(host)
+        put(meter, 10, 60, 28)
         val result = label("", 16, accent).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         put(result)
+        val teach = host.pill("Teach my voice") {
+            testResult = ""
+            if (PersonalWake.training) {
+                PersonalWake.cancel()
+            } else {
+                testing = false
+                PersonalWake.begin()
+            }
+            refresh()
+        }
+        put(teach)
         val test = host.pill("Test wake word", false) {
+            PersonalWake.cancel()
             testing = !testing
             testResult = ""
             refresh()
         }
         put(test)
-        put(label("Test here without opening a session. Listening runs offline and uses the microphone. AI sessions still need internet and your provider key.", 14))
-        put(label("From the home screen, say the phrase and wait for the chime. If Freeride is in the background, tap the notification to continue.", 14))
+        val forget = host.pill("Forget voice", false) {
+            testing = false
+            PersonalWake.forget()
+            testResult = "Voice patterns removed."
+            refresh()
+        }
+        put(forget)
+        put(label("Teach your phrase twice. Only sound patterns stay on this phone. Tap Forget voice or change the name to remove them. Normal listening resumes automatically after training.", 14))
+        put(label("Say the phrase to start a session. Approve Android screen sharing when prompted. If Freeride is in the background, tap the wake notification first.", 14))
         update = { live, pending, _ ->
             val state = WakeEngine.ui(host)
             val saved = AgentSettings.assistantName(host)
@@ -438,10 +485,26 @@ internal class FreerideUi(
             save.isEnabled = !live && !pending
             info.text = state.message.ifBlank { "Wake word is off" }
             if (!state.checked) testing = false
+            meter.visibility = if (WakeEngine.isReady()) View.VISIBLE else View.GONE
             test.isEnabled = WakeEngine.isReady() && !live && !pending
+            teach.text = when {
+                PersonalWake.training -> "Cancel training"
+                PersonalWake.trained -> "Retrain my voice"
+                else -> "Teach my voice"
+            }
+            teach.isEnabled = test.isEnabled || PersonalWake.training
+            teach.alpha = if (teach.isEnabled) 1f else .45f
+            forget.visibility = if (PersonalWake.trained && !PersonalWake.training) View.VISIBLE else View.GONE
+            save.isEnabled = save.isEnabled && !PersonalWake.training
+            test.visibility = if (PersonalWake.training) View.GONE else View.VISIBLE
             test.alpha = if (test.isEnabled) 1f else .45f
-            test.text = if (testing) "Cancel test" else "Test wake word"
-            result.text = if (testing) "Say “Hey $saved” now" else testResult
+            test.text = if (testing) "Cancel test" else "Test once without starting"
+            result.text = when {
+                testResult.isNotEmpty() -> testResult
+                PersonalWake.message.isNotBlank() -> PersonalWake.message
+                testing && test.isEnabled -> "Test only · Say “Hey $saved” once."
+                else -> ""
+            }
             result.visibility = if (result.text.isEmpty()) View.GONE else View.VISIBLE
         }
     }

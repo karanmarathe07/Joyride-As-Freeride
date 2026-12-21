@@ -43,6 +43,7 @@ object WakeEngine : WakePort {
     fun init(context: Context) {
         if (coordinator != null) return
         app = context.applicationContext
+        PersonalWake.init(app)
         sherpa = SherpaWakeDetector(app)
         val detector = MainThreadDetector(sherpa, main)
         val wanted = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_WANTED, false)
@@ -55,6 +56,7 @@ object WakeEngine : WakePort {
         val live = AgentForeground.active != null
         val message = when {
             !c.wanted -> notice
+            c.listening && sherpa.noSignal -> "No microphone signal. Check Android microphone access and close other recording apps."
             c.listening && !sherpa.ready -> app.getString(R.string.wake_status_starting)
             c.listening -> app.getString(R.string.wake_status_listening, AgentSettings.assistantName(app))
             c.serviceStarting -> app.getString(R.string.wake_status_starting)
@@ -74,7 +76,7 @@ object WakeEngine : WakePort {
         stateChanged()
     }
 
-    fun isReady() = coordinator?.listening == true && sherpa.ready
+    fun isReady() = coordinator?.listening == true && sherpa.ready && !sherpa.noSignal
 
     fun enable(context: Context) {
         init(context)
@@ -85,6 +87,7 @@ object WakeEngine : WakePort {
     fun disable(context: Context) {
         init(context)
         notice = ""
+        PersonalWake.cancel()
         coordinator?.disable()
     }
 
@@ -162,6 +165,8 @@ object WakeEngine : WakePort {
         return true
     }
 
+    override fun consumeTest() = MainActivity.visible.value?.consumeWakeTest() == true
+
     override fun playWakeChime() = WakeSounds.chime(app)
 
     override fun enterSessionFlow() {
@@ -208,6 +213,7 @@ object WakeEngine : WakePort {
     }
 
     override fun listeningFailed() {
+        PersonalWake.cancel()
         notice = app.getString(R.string.wake_failed)
     }
 

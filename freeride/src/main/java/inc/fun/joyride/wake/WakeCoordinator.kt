@@ -18,6 +18,7 @@ interface WakePort {
 
     /** Freeride's activity is resumed, so Android allows starting the microphone service now. */
     fun isAppVisible(): Boolean
+    fun consumeTest(): Boolean = false
     fun playWakeChime()
     fun enterSessionFlow()
     fun showWakeNotification()
@@ -134,7 +135,7 @@ class WakeCoordinator(
             port.stateChanged()
             return
         }
-        if (pendingWake || sessionFlow || listening || serviceStarting) {
+        if (sessionFlow || listening || serviceStarting) {
             port.stateChanged()
             return
         }
@@ -163,7 +164,7 @@ class WakeCoordinator(
 
     /** The foreground service is up and its notification is posted. */
     fun onServiceReady() {
-        if (!wanted || listening || paused || sessionFlow || pendingWake) {
+        if (!wanted || listening || paused || sessionFlow) {
             serviceStarting = false
             port.stopListeningService()
             port.stateChanged()
@@ -201,7 +202,7 @@ class WakeCoordinator(
             listening = false
             runCatching { detector.release() }
         }
-        if (wanted && !paused && !sessionFlow && !pendingWake && !needsReopen && !blockedByPermission) {
+        if (wanted && !paused && !sessionFlow && !needsReopen && !blockedByPermission) {
             needsReopen = true
         }
         port.stateChanged()
@@ -213,7 +214,7 @@ class WakeCoordinator(
     }
 
     private fun startListening() {
-        if (!wanted || listening || serviceStarting || sessionFlow || pendingWake || paused) return
+        if (!wanted || listening || serviceStarting || sessionFlow || paused) return
         if (!port.hasPermissions()) {
             blockedByPermission = true
             return
@@ -272,15 +273,24 @@ class WakeCoordinator(
     }
 
     private fun onWake(g: Long) {
-        if (g != generation || !listening || !wanted || paused || pendingWake || sessionFlow) return
-        handoff()
-        port.playWakeChime()
+        if (g != generation || !listening || !wanted || paused || sessionFlow) return
+        if (port.isForeground() && port.consumeTest()) {
+            // Keep the foreground service alive. A stop/start race can drop the next listener.
+            port.playWakeChime()
+            reloadName()
+            return
+        }
         if (port.isForeground()) {
+            handoff()
+            port.playWakeChime()
             sessionFlow = true
             port.enterSessionFlow()
         } else {
             pendingWake = true
+            port.playWakeChime()
             port.showWakeNotification()
+            // The detector completes after one match. Re-arm in the existing microphone service.
+            reloadName()
         }
         port.stateChanged()
     }

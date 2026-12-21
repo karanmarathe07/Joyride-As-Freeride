@@ -143,9 +143,20 @@ class AgentForeground : Service() {
         }
 
         override suspend fun confirm(title: String, detail: String): Boolean =
+            confirmation(title, detail)
+
+        override suspend fun continueSession(minutes: Int): Boolean {
+            while (controls?.isConfirming == true) delay(200)
+            return confirmation("Session ending soon",
+                "Continue for another $minutes minutes? Voice and screen sharing stay active.",
+                "Continue session", "End session")
+        }
+
+        private suspend fun confirmation(title: String, detail: String,
+            positiveLabel: String = "Confirm", negativeLabel: String = "Cancel"): Boolean =
             withContext(Dispatchers.Main.immediate) {
                 suspendCancellableCoroutine { continuation ->
-                    val handle = controls?.confirm(title, detail) { approved ->
+                    val handle = controls?.confirm(title, detail, positiveLabel, negativeLabel) { approved ->
                         if (continuation.isActive) continuation.resume(approved)
                     }
                     if (handle == null) {
@@ -206,6 +217,7 @@ class AgentForeground : Service() {
             registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF))
         }
         _progress.value = TaskProgress(updatedAt = SystemClock.elapsedRealtime())
+        inc.`fun`.joyride.agent.realtime.RealtimeMetrics.reset()
         try {
             screen.set(ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds)
             val provider = AgentSettings.provider(applicationContext)
@@ -237,7 +249,9 @@ class AgentForeground : Service() {
                 screenBounds = { device.screenBounds() },
             )
             runtime = screenRuntime
-            val memory = TaskMemory(TaskBudget(), SystemClock.elapsedRealtime()) { SystemClock.elapsedRealtime() }
+            // The Live engine owns the session deadline, including user-approved extensions.
+            val budget = if (live) TaskBudget(maxDurationMs = Long.MAX_VALUE) else TaskBudget()
+            val memory = TaskMemory(budget, SystemClock.elapsedRealtime()) { SystemClock.elapsedRealtime() }
             val executor = ActionExecutor(
                 runtime = screenRuntime,
                 controller = device,
@@ -351,7 +365,7 @@ class AgentForeground : Service() {
             screen.set(bounds)
             capture?.resize(bounds.width(), bounds.height())
         }
-        if (changed) {
+        if (changed || resized) {
             controls?.targetChanged(next != null)
             target = next
         }
@@ -360,6 +374,9 @@ class AgentForeground : Service() {
     /** Accessibility event forwarded by [SkydiveWindows] for event-driven observation. */
     fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (active !== this) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && event.windowId == target?.id) {
+            controls?.clearInk()
+        }
         runtime?.onAccessibilityEvent(event.packageName?.toString())
         observe()
     }
@@ -378,10 +395,9 @@ class AgentForeground : Service() {
 
     private fun showGuidanceOnMain(action: GuidanceAction): Boolean {
         val overlay = controls ?: return false
-        val frame = capture?.latest()
         val bounds = controller?.screenBounds() ?: return false
-        val pw = frame?.width?.takeIf { it > 0 } ?: bounds.width
-        val ph = frame?.height?.takeIf { it > 0 } ?: bounds.height
+        val pw = bounds.width
+        val ph = bounds.height
         if (pw <= 0 || ph <= 0) return false
         if (action.clear) return overlay.draw(JSONObject().put("clear", true), pw, ph)
         fun px(value: Double, size: Int): Int =
@@ -395,7 +411,7 @@ class AgentForeground : Service() {
                     xy.put(px(x, pw))
                     xy.put(px(y, ph))
                 }
-                val draw = JSONObject().put("xy", xy).put("color", action.color).put("size", 6.0)
+                val draw = JSONObject().put("xy", xy).put("shape", action.shape).put("color", action.color).put("size", 6.0)
                 ok = overlay.draw(draw, pw, ph) || ok
                 if (action.text.isNotBlank()) {
                     if (overlay.announce(action.text.take(240))) ok = true
