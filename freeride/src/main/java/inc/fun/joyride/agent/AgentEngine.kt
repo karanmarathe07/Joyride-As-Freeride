@@ -43,7 +43,7 @@ internal class AgentEngine(private val env: SessionEnv) {
         ui.phase("Listening for your command…")
         emit(AgentPhase.LISTENING, "Listening for your command", "Listening")
         val wav = try {
-            VoiceRecorder.record()
+            VoiceRecorder.record(env.island)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -236,7 +236,8 @@ internal class AgentEngine(private val env: SessionEnv) {
         if (!toast.isNullOrBlank()) ui.toast(toast)
         else if (!message.isNullOrBlank()) ui.toast(message)
         ui.phase("Answer shown. Ending…")
-        delay(1200)
+        val islandSettings = inc.`fun`.joyride.island.IslandSettings(context)
+        delay(islandSettings.value(inc.`fun`.joyride.island.Dial.HOLD)*1000L)
         ui.endSession(null)
     }
 

@@ -79,6 +79,7 @@ internal fun hasElementId(action: AgentAction): Boolean = when (action) {
  * bounded task memory.
  */
 internal class ActionExecutor(
+    private val island: inc.`fun`.joyride.island.IslandSession,
     private val runtime: ScreenRuntime,
     private val controller: DeviceController,
     private val memory: TaskMemory,
@@ -130,6 +131,17 @@ internal class ActionExecutor(
         runtime.current() ?: runtime.capture(includeOcr = null, reason = "auto")
 
     suspend fun execute(action: AgentAction, countToolCall: Boolean = true): ExecutionOutcome {
+        island.awaitRunning()
+        island.action.value = action
+        return try {
+            executeRunning(action, countToolCall)
+        } finally {
+            if (island.action.compareAndSet(action, null)) island.application.value = null
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) { controller.restoreIsland() }
+        }
+    }
+
+    private suspend fun executeRunning(action: AgentAction, countToolCall: Boolean): ExecutionOutcome {
         if (action !is FinishAction) {
             val checkAt = now()
             val check = memory.checkBudget(checkAt, mutating = SafetyPolicy.isMutation(action))
@@ -583,6 +595,7 @@ internal class ActionExecutor(
             packageName = before.packageName, appLabel = before.appLabel,
             answerOnly = answerOnly,
         )
+        island.application.value = resolvedPackage ?: before.packageName
         when (decision) {
             is PolicyDecision.Block -> return rejected(
                 action = action, state = state0, status = decision.status, message = decision.reason,
@@ -644,6 +657,8 @@ internal class ActionExecutor(
         }
         val signal0 = runtime.mark()
 
+        if (island.paused.value || interruption.current != startEpoch)
+            return interruptedBeforeDispatch(action, currentState(), countToolCall, started)
         val dispatch = dispatchAction(operationalAction, verifyBase, targetElement, resolvedPackage, resolvedLabel)
         if (!dispatch.ok) {
             val afterState = currentState()

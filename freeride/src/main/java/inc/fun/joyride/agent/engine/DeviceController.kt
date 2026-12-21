@@ -36,11 +36,14 @@ internal class DeviceController(
     private val controls: SkydiveOverlays,
     private val gesture: SkydiveGesture,
     private val interruption: InterruptionState,
+    private val island: inc.`fun`.joyride.island.IslandSession,
     private val openAppFn: (String) -> Boolean,
 ) {
     private val main = Handler(Looper.getMainLooper())
 
     private suspend fun <T> onMain(block: suspend () -> T): T = withContext(Dispatchers.Main.immediate) { block() }
+
+    fun restoreIsland() = controls.island.restore()
 
     fun bounds(): IntRect = runCatching {
         val b = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
@@ -64,6 +67,11 @@ internal class DeviceController(
         val rect = Rect()
         runCatching { node.getBoundsInScreen(rect) }
         if (rect.width() <= 0 || rect.height() <= 0) return@onMain NodeClickResult.Stale
+        if (controls.island.uncover(rect)) {
+            delay(40)
+            if (!node.refresh() || ax.target()?.id != node.windowId) return@onMain NodeClickResult.Stale
+        }
+        if (island.paused.value) return@onMain NodeClickResult.Rejected("paused")
         if (supports && clickable) {
             controls.point(rect.exactCenterX(), rect.exactCenterY(), true, 90)
             val handled = runCatching { node.performAction(wanted) }.getOrDefault(false)
@@ -78,6 +86,15 @@ internal class DeviceController(
             val startX = params.optInt("x", params.optInt("from_x", -1))
             val startY = params.optInt("y", params.optInt("from_y", -1))
             if (!rect.contains(startX, startY)) return@withContext false
+            val endX = params.optInt("to_x", startX)
+            val endY = params.optInt("to_y", startY)
+            val path = Rect(minOf(startX,endX), minOf(startY,endY), maxOf(startX,endX)+1, maxOf(startY,endY)+1)
+            if (controls.island.uncover(path)) {
+                val target = ax.target() ?: return@withContext false
+                delay(40)
+                if (ax.target()?.id != target.id) return@withContext false
+            }
+            if (island.paused.value) return@withContext false
             suspendCancellableCoroutine<Boolean> { continuation ->
                 val finished = AtomicBoolean(false)
                 fun complete(ok: Boolean) {
@@ -125,7 +142,7 @@ internal class DeviceController(
         val wanted = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         val supports = runCatching { node.actionList.any { it.id == wanted } }.getOrDefault(false)
-        if (!supports) return@onMain false
+        if (!supports || island.paused.value) return@onMain false
         runCatching { node.performAction(wanted) }.getOrDefault(false)
     }
 
@@ -133,6 +150,7 @@ internal class DeviceController(
         controls.dismissGreeting()
         val first = runCatching { ax.target() }.getOrNull()
             ?: return@onMain TypeOutcome(false, "no_editable_focus")
+        if (island.paused.value) return@onMain TypeOutcome(false, "paused")
         if (replace) {
             val selected = runCatching {
                 SkydiveEditor.apply(ax, first, JSONObject().put("input_window", 0).put("key", "ctrl+a"), null)
@@ -143,6 +161,7 @@ internal class DeviceController(
         }
         val target = (if (replace) runCatching { ax.target() }.getOrNull() else first)
             ?: return@onMain TypeOutcome(false, "no_editable_focus")
+        if (island.paused.value) return@onMain TypeOutcome(false,"paused")
         val ok = runCatching {
             SkydiveEditor.apply(ax, target, JSONObject().put("input_window", 0), text)
         }.getOrDefault(false)
@@ -155,6 +174,7 @@ internal class DeviceController(
     suspend fun pressKey(key: String): Boolean {
         controls.dismissGreeting()
         return withContext(Dispatchers.Main.immediate) {
+            if (island.paused.value) return@withContext false
             when (key.lowercase()) {
                 "back", "escape" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 "home" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
@@ -187,6 +207,7 @@ internal class DeviceController(
     }
 
     suspend fun openApp(packageOrLabel: String): Boolean = onMain {
+        if (island.paused.value) return@onMain false
         runCatching { openAppFn(packageOrLabel) }.getOrDefault(false)
     }
 

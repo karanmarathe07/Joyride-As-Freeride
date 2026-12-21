@@ -307,6 +307,7 @@ internal class FreerideUi(
         }
         row(Page.PROVIDER.title, R.drawable.notification_cursor) { show(Page.PROVIDER) }
         row(Page.MODEL.title, R.drawable.menu_preferences, ::editModel)
+        row("Live Island", R.drawable.menu_preferences) { inc.`fun`.joyride.island.showIslandSettings(host) }
         row(Page.WAKE.title, R.drawable.menu_mic) { show(Page.WAKE) }
         row(Page.ACCESS.title, R.drawable.menu_access) { show(Page.ACCESS) }
         row(Page.PRIVACY.title, R.drawable.menu_privacy) { show(Page.PRIVACY) }

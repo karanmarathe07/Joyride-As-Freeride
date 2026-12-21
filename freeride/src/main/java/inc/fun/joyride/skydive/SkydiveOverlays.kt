@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /** The cursor, ink, progress and messages never intercept user touches. */
-internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long, stop: () -> Unit) : AutoCloseable {
+internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long, session: inc.`fun`.joyride.island.IslandSession, pause: () -> Unit, stop: () -> Unit) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
     private fun dp(v: Int) = (v * ax.resources.displayMetrics.density).roundToInt()
     private fun layout(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(w, h, TYPE_ACCESSIBILITY_OVERLAY,
@@ -27,24 +27,6 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val banner = SkydiveAnnouncement(ax, announcementMs)
     private val ink = SkydiveInk(ax)
     private val pointer = SkydivePointer(ax)
-    private val progress = SkydiveProgress(ax)
-    // Separate, tightly bounded window so the rest of the screen remains touchable.
-    private val stopButton = TextView(ax).apply {
-        text = "Stop"
-        contentDescription = "Stop Freeride session"
-        gravity = Gravity.CENTER
-        textSize = 15f
-        setTextColor(Color.WHITE)
-        setPadding(dp(18), dp(8), dp(18), dp(8))
-        minimumHeight = dp(48)
-        background = GradientDrawable().apply {
-            setColor(0xf5222225.toInt())
-            cornerRadius = dp(28).toFloat()
-            setStroke(maxOf(1, dp(1)), 0x55ffffff)
-        }
-        setOnClickListener { stop() }
-    }
-
     private var confirmation: ConfirmationHandle? = null
     /** True while the interactive confirmation card is on screen. */
     val isConfirming: Boolean get() = confirmation != null
@@ -55,13 +37,13 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         addView(pointer, MATCH_PARENT, MATCH_PARENT)
         addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) })
-        addView(progress, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-            .apply { setMargins(dp(20), 0, dp(20), dp(30)) })
     }
     init {
         pointer.connecting()
         wm.addView(layer, layout(MATCH_PARENT, MATCH_PARENT, FLAG_NOT_TOUCHABLE or FLAG_KEEP_SCREEN_ON))
     }
+
+    val island = inc.`fun`.joyride.island.LiveIsland(ax, layer, session, pause, stop)
 
     fun connected(voice: Boolean) {
         if (voice) pointer.greet() else pointer.finishConnecting()
@@ -71,22 +53,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     fun announce(value: String) = banner.show(value).also { if (it) pointer.dismissGreeting() }
 
-    fun updateProgress(value: TaskProgress) {
-        progress.render(value)
-        if (value.phase == AgentPhase.LISTENING && !isConfirming && layer.parent != null) {
-            if (stopButton.parent == null) runCatching {
-                wm.addView(stopButton, layout(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCH_MODAL).apply {
-                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                    x = dp(10)
-                    title = "Freeride Stop"
-                })
-            }
-        } else hideStop()
-    }
-
-    private fun hideStop() {
-        if (stopButton.parent != null) runCatching { wm.removeViewImmediate(stopButton) }
-    }
+    fun updateProgress(value: TaskProgress) = island.update(value)
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
@@ -133,7 +100,6 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     fun confirm(title: String, detail: String, onResult: (Boolean) -> Unit): ConfirmationHandle? {
         if (layer.parent == null) return null
         confirmation?.close()
-        hideStop()
         val card = LinearLayout(ax).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
@@ -259,7 +225,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     override fun close() {
         confirmation?.close()
         confirmation = null
-        hideStop()
+        island.close()
         targetChanged(false)
         if (layer.parent != null) wm.removeViewImmediate(layer)
     }

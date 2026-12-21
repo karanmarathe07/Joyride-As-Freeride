@@ -51,10 +51,11 @@ class AccessibilityTreeEngine {
             )
         }
         val windows: List<AccessibilityWindowInfo> = runCatching { ax.windows }.getOrNull().orEmpty()
-        val imeWindow = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val externalWindows = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+        val imeWindow = externalWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         val keyboardVisible = imeWindow != null
         val keyboardTop = imeWindow?.let { windowTop(it) }.orZeroIfKeyboardHidden(keyboardVisible)
-        val focusedWindow = windows.firstOrNull { it.isFocused } ?: windows.firstOrNull { it.isActive }
+        val focusedWindow = externalWindows.firstOrNull { it.isFocused } ?: externalWindows.firstOrNull { it.isActive }
         val focusedRoot = runCatching { focusedWindow?.root }.getOrNull()
         val focusedPackage = focusedRoot?.packageName?.toString().orEmpty()
         val ownPackage = ax.packageName
@@ -65,8 +66,8 @@ class AccessibilityTreeEngine {
         runCatching {
             val ordered = ArrayList<AccessibilityWindowInfo>()
             if (focusedWindow != null) ordered += focusedWindow
-            for (w in windows) if (w !== focusedWindow && w.isActive) ordered += w
-            for (w in windows) if (w !== focusedWindow && ordered.none { it === w }) ordered += w
+            for (w in externalWindows) if (w !== focusedWindow && w.isActive) ordered += w
+            for (w in externalWindows) if (w !== focusedWindow && ordered.none { it === w }) ordered += w
 
             for (window in ordered) {
                 if (selected.size >= 4) break
