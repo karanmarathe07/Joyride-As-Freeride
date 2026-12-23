@@ -134,6 +134,52 @@ class ModelsTest {
         assertFalse(text.contains("hunter2secret"))
     }
 
+    @Test fun metadataIsSerializedWithoutFullPersonalValues() {
+        val field = el(
+            "E1", role = "textbox", editable = true, clickable = false, focused = true,
+            hint = "City *", text = "Pune", resourceId = "com.example:id/et_city",
+        ).copy(
+            maxLength = 40, required = true, invalid = true, errorText = "Enter a valid city",
+            inputType = 1, valueLength = 12, valueTruncated = true,
+            selectedText = "Pune", labeledBy = "com.example:id/tv_city",
+        )
+        val json = field.toJson()
+        assertEquals(40, json.getInt("maxLength"))
+        assertTrue(json.getBoolean("required"))
+        assertTrue(json.getBoolean("invalid"))
+        assertEquals("Enter a valid city", json.getString("error"))
+        assertEquals("Pune", json.getString("selectedOption"))
+        assertEquals("Pune", json.getString("value"))
+        assertTrue(json.getBoolean("valueTruncated"))
+        assertFalse(field.valueKnown)
+
+        val snap = ScreenSnapshot(
+            version = 3, packageName = "com.example", screenWidth = 1000, screenHeight = 2000,
+            focusedElementId = "E1", focusedEditableId = "E1", elements = listOf(field),
+        )
+        val brief = snap.briefJson()
+        val briefField = brief.getJSONArray("elements").getJSONObject(0)
+        assertTrue(briefField.getBoolean("valueTruncated"))
+        assertEquals("Pune", briefField.getString("value"))
+        val prompt = snap.promptText()
+        assertTrue(prompt.contains("invalid"))
+        assertTrue(prompt.contains("maxLength=40"))
+        assertTrue(prompt.contains("required"))
+        assertTrue(prompt.contains("valueTruncated"))
+    }
+
+    @Test fun emptyEditableFieldIsDistinguishedFromTruncatedValue() {
+        val empty = el("E1", role = "textbox", editable = true, clickable = false, hint = "City").copy(
+            text = "", valueLength = 0, showingHint = true,
+        )
+        assertTrue(empty.toJson().getBoolean("showingHint"))
+        assertTrue(empty.toJson().getBoolean("empty"))
+        val snap = ScreenSnapshot(
+            version = 1, packageName = "com.example", screenWidth = 100, screenHeight = 200, elements = listOf(empty),
+        )
+        assertTrue(snap.promptText().contains("empty"))
+    }
+
     @Test fun fnvHashIsDeterministic() {
         assertEquals(ScreenSnapshot.fnv1a64("abc"), ScreenSnapshot.fnv1a64("abc"))
         assertFalse(ScreenSnapshot.fnv1a64("abc") == ScreenSnapshot.fnv1a64("abd"))

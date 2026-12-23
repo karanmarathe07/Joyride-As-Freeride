@@ -146,26 +146,112 @@ internal class DeviceController(
         runCatching { node.performAction(wanted) }.getOrDefault(false)
     }
 
-    suspend fun typeText(text: String, replace: Boolean): TypeOutcome = onMain {
+    /** Local full reading of the focused editor. Never enters a snapshot. */
+    suspend fun readFocusedEditor(): EditorReading = onMain { SkydiveEditor.readFocused(ax) }
+
+    /** Local full reading of one captured field node, or of the focused editor when null. */
+    suspend fun readEditor(node: AccessibilityNodeInfo?): EditorReading = onMain {
+        if (node != null) SkydiveEditor.readNode(node) else SkydiveEditor.readFocused(ax)
+    }
+
+    /**
+     * Commit one planned text edit. A confirmed empty or hint-only field skips selection; a
+     * populated replacement verifies that the selection covers the full original value and
+     * rechecks identity and value immediately before the commit. Unreadable or IME-only fields
+     * never trigger a blind deletion or overwrite.
+     */
+    suspend fun applyTextPlan(plan: TextEditPlan.Write): TypeOutcome = onMain {
         controls.dismissGreeting()
+        if (island.paused.value) return@onMain TypeOutcome(false, "paused")
         val first = runCatching { ax.target() }.getOrNull()
             ?: return@onMain TypeOutcome(false, "no_editable_focus")
-        if (island.paused.value) return@onMain TypeOutcome(false, "paused")
-        if (replace) {
-            val selected = runCatching {
-                SkydiveEditor.apply(ax, first, JSONObject().put("input_window", 0).put("key", "ctrl+a"), null)
+        if (plan.imeOnly) {
+            if (plan.kind == EditKind.REPLACE) return@onMain TypeOutcome(false, "unreadable_field")
+            val ok = runCatching {
+                SkydiveEditor.apply(ax, first, JSONObject().put("input_window", 0), plan.literal)
             }.getOrDefault(false)
-            if (!selected) return@onMain TypeOutcome(false, "select_all_failed")
-            // Give IME-backed editors a moment to apply the select-all editor action.
-            delay(120)
+            return@onMain TypeOutcome(ok, if (ok) "" else "commit_failed")
         }
-        val target = (if (replace) runCatching { ax.target() }.getOrNull() else first)
+        val node = runCatching { ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
             ?: return@onMain TypeOutcome(false, "no_editable_focus")
-        if (island.paused.value) return@onMain TypeOutcome(false,"paused")
+        val before = SkydiveEditor.readNode(node)
+        if (before.secured) return@onMain TypeOutcome(false, "sensitive_field")
+        if (before.text == null) return@onMain TypeOutcome(false, "unreadable_field")
+        if (!before.focused) return@onMain TypeOutcome(false, "focus_lost")
+        if (before.currentOrEmpty != plan.originalValue) return@onMain TypeOutcome(false, "value_changed")
+        if (plan.kind == EditKind.APPEND) {
+            if (!before.selectionKnown || before.selectionStart != plan.selectionStart ||
+                before.selectionEnd != plan.selectionEnd
+            ) {
+                return@onMain TypeOutcome(false, "selection_unknown")
+            }
+            val target = runCatching { ax.target() }.getOrNull()
+                ?: return@onMain TypeOutcome(false, "no_editable_focus")
+            if (island.paused.value) return@onMain TypeOutcome(false, "paused")
+            val ok = runCatching {
+                SkydiveEditor.apply(ax, target, JSONObject().put("input_window", 0), plan.literal)
+            }.getOrDefault(false)
+            return@onMain TypeOutcome(ok, if (ok) "" else "commit_failed")
+        }
+        if (!plan.needsSelectAll) {
+            // Confirmed empty or hint-only field: skip Select All entirely.
+            val target = runCatching { ax.target() }.getOrNull()
+                ?: return@onMain TypeOutcome(false, "no_editable_focus")
+            if (island.paused.value) return@onMain TypeOutcome(false, "paused")
+            val ok = runCatching {
+                SkydiveEditor.apply(
+                    ax, target,
+                    JSONObject().put("input_window", 0).put("replace_empty", true), plan.literal,
+                )
+            }.getOrDefault(false)
+            return@onMain TypeOutcome(ok, if (ok) "" else "commit_failed")
+        }
+        // Nonempty replacement: select all, then observe the selection with a bounded wait.
+        val selected = runCatching {
+            SkydiveEditor.apply(ax, first, JSONObject().put("input_window", 0).put("key", "ctrl+a"), null)
+        }.getOrDefault(false)
+        if (!selected) return@onMain TypeOutcome(false, "select_all_failed")
+        var covered = false
+        var checked: EditorReading? = null
+        val deadline = android.os.SystemClock.uptimeMillis() + SELECTION_WAIT_MS
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            val reading = SkydiveEditor.readNode(node)
+            checked = reading
+            if (reading.secured) return@onMain TypeOutcome(false, "sensitive_field")
+            if (!reading.focused) break
+            if (reading.text == null) break
+            if (reading.currentOrEmpty != plan.originalValue) break
+            if (TextEditPlanner.selectionCoversOriginal(reading, plan.originalValue.length)) {
+                covered = true
+                break
+            }
+            delay(16)
+        }
+        val current = checked ?: return@onMain TypeOutcome(false, "selection_failed")
+        if (current.secured) return@onMain TypeOutcome(false, "sensitive_field")
+        if (current.text == null) return@onMain TypeOutcome(false, "unreadable_field")
+        if (!current.focused) return@onMain TypeOutcome(false, "focus_lost")
+        if (current.currentOrEmpty != plan.originalValue) return@onMain TypeOutcome(false, "value_changed")
+        if (!covered || !TextEditPlanner.selectionCoversOriginal(current, plan.originalValue.length)) {
+            return@onMain TypeOutcome(false, "selection_failed")
+        }
+        if (island.paused.value) return@onMain TypeOutcome(false, "paused")
+        val targetNow = runCatching { ax.target() }.getOrNull()
+            ?: return@onMain TypeOutcome(false, "no_editable_focus")
+        if (island.paused.value) return@onMain TypeOutcome(false, "paused")
+        // require_selection makes SkydiveEditor recheck that the selection still covers the full
+        // original value immediately before committing.
         val ok = runCatching {
-            SkydiveEditor.apply(ax, target, JSONObject().put("input_window", 0), text)
+            SkydiveEditor.apply(
+                ax, targetNow,
+                JSONObject().put("input_window", 0).put("require_selection", true), plan.literal,
+            )
         }.getOrDefault(false)
         TypeOutcome(ok, if (ok) "" else "commit_failed")
+    }
+
+    companion object {
+        private const val SELECTION_WAIT_MS = 220L
     }
 
     // search/done/next editor actions go through the IME connection (API 33+); below that they

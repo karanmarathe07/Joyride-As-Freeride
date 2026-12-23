@@ -155,6 +155,55 @@ class ActionParserTest {
         assertTrue(read.includeOcr)
     }
 
+    @Test fun inspectFormAndFillFieldParseAndValidate() {
+        val inspect = ok(ActionParser.parseToolCall("inspect_form", JSONObject("""{"include_values":true}"""))) as InspectFormAction
+        assertTrue(inspect.includeValues)
+        assertFalse(ActionParser.parseToolCall("inspect_form", JSONObject("{}")) is ParseResult.Error)
+        val restInspect = ok(ActionParser.parseJsonAction(JSONObject("""{"type":"inspect_form"}"""))) as InspectFormAction
+        assertFalse(restInspect.includeValues)
+
+        val fill = ok(
+            ActionParser.parseToolCall(
+                "fill_field",
+                JSONObject("""{"field_id":"F2","form_version":12,"value":"Pune","max_words":300,"max_chars":1500,"limit_mode":"at_most"}"""),
+            ),
+        ) as FillFieldAction
+        assertEquals("F2", fill.fieldId)
+        assertEquals(12, fill.formVersion)
+        assertEquals("Pune", fill.value)
+        assertEquals(300, fill.maxWords)
+        assertEquals(1500, fill.maxChars)
+        assertEquals("at_most", fill.limitMode)
+        assertTrue(fill.replace)
+        // Privacy: the summary and loop key never contain the typed value.
+        assertFalse(fill.summary().contains("Pune"))
+        assertFalse(fill.loopKey().contains("Pune"))
+        assertTrue(fill.summary().contains("4 chars"))
+
+        val byRef = ok(
+            ActionParser.parseToolCall(
+                "fill_field",
+                JSONObject("""{"field_id":"F1","form_version":3,"value_ref":"address.city","limit_mode":"exactly"}"""),
+            ),
+        ) as FillFieldAction
+        assertEquals("address.city", byRef.valueRef)
+        assertEquals("exactly", byRef.limitMode)
+        val restFill = ok(
+            ActionParser.parseJsonAction(JSONObject("""{"type":"fill_field","field_id":"F1","form_version":3,"value":"true"}""")),
+        ) as FillFieldAction
+        assertEquals("true", restFill.value)
+
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"form_version":1,"value":"x"}""")))
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"field_id":"E1","form_version":1,"value":"x"}""")))
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"field_id":"F1","value":"x"}""")))
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"field_id":"F1","form_version":1}""")))
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"field_id":"F1","form_version":1,"value":"x","value_ref":"a"}""")))
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"field_id":"F1","form_version":1,"value":""}""")))
+        err(ActionParser.parseToolCall("fill_field", JSONObject().put("field_id", "F1").put("form_version", 1).put("value", "x".repeat(4001))))
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"field_id":"F1","form_version":1,"value":"x","max_words":0}""")))
+        err(ActionParser.parseToolCall("fill_field", JSONObject("""{"field_id":"F1","form_version":1,"value":"x","limit_mode":"roughly"}""")))
+    }
+
     @Test fun unknownToolIsError() {
         val e = err(ActionParser.parseToolCall("run_shell", JSONObject("""{"cmd":"rm"}""")))
         assertEquals("run_shell", e.rawName)

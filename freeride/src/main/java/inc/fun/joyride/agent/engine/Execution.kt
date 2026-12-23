@@ -34,6 +34,7 @@ data class ExecutionOutcome(
         o.put("elapsedMs", result.durationMs)
         if (result.verifyMs > 0) o.put("verifyMs", result.verifyMs)
         if (result.recoveryAttempts > 0) o.put("recoveryAttempts", result.recoveryAttempts)
+        result.data?.let { o.put("data", it) }
         val snap = state.snapshot
         o.put("screen", snap.briefJson(
             includeElements = true,
@@ -55,6 +56,8 @@ internal fun actionName(action: AgentAction): String = when (action) {
     is OpenAppAction -> "open_app"
     is WaitAction -> "wait"
     is ReadScreenAction -> "read_screen"
+    is InspectFormAction -> "inspect_form"
+    is FillFieldAction -> "fill_field"
     is GuidanceAction -> "show_guidance"
     is AnnotateElementAction -> action.toolName
     is DrawShapeAction -> action.toolName
@@ -75,6 +78,7 @@ internal fun actionName(action: AgentAction): String = when (action) {
 internal fun requestedVersion(action: AgentAction): Int? = when (action) {
     is TapAction -> action.screenVersion
     is TypeTextAction -> action.screenVersion
+    is FillFieldAction -> action.formVersion
     is PressKeyAction -> action.screenVersion
     is ScrollAction -> action.screenVersion
     is SwipeAction -> action.screenVersion
@@ -122,6 +126,14 @@ internal class ActionExecutor(
         val targetPackage: String? = null,
         val successMessage: String = "",
         val recovery: (suspend () -> Boolean)? = null,
+        val textPlan: TextEditPlan.Write? = null,
+        val textTarget: UiElement? = null,
+        val textMask: FieldMask = FieldMask.NONE,
+        val noOp: Boolean = false,
+        val controlTarget: UiElement? = null,
+        val controlDesired: Boolean? = null,
+        val selectionOutcome: SelectionOutcome? = null,
+        val interrupted: Boolean = false,
     )
 
     private data class VerifyOutcome(
@@ -133,6 +145,10 @@ internal class ActionExecutor(
     )
 
     private val autoGate = AutoAnnotationGate(clock)
+    private val formTracker = FormTracker()
+    private val approvedValues = ApprovedValues()
+
+    fun registerApprovedValue(ref: String, value: String) = approvedValues.register(ref, value)
 
     private fun now(): Long = clock()
 
@@ -176,6 +192,7 @@ internal class ActionExecutor(
         }
         return when (action) {
             is ReadScreenAction -> executeRead(action, countToolCall)
+            is InspectFormAction -> executeInspectForm(action, countToolCall)
             is WaitAction -> executeWait(action, countToolCall)
             is GuidanceAction -> executeGuidance(action, countToolCall)
             is AnnotateElementAction, is DrawShapeAction, is DrawDiagramAction,
@@ -236,6 +253,64 @@ internal class ActionExecutor(
             hint = hint,
             ocrUsed = state.ocrAttempted,
         )
+        return ExecutionOutcome(result, state)
+    }
+
+    // ---------------------------------------------------------------- inspect_form
+
+    private suspend fun executeInspectForm(action: InspectFormAction, countToolCall: Boolean): ExecutionOutcome {
+        val started = now()
+        emit(AgentPhase.OBSERVING, "Reading form")
+        val state = runtime.capture(
+            includeOcr = if (action.includeOcr) true else null,
+            reason = "inspect_form",
+        )
+        val snap = state.snapshot
+        val index = formTracker.inspect(snap)
+        val summary = formTracker.summaryLine()
+        val data = FieldResolver.toJson(index, includeValues = action.includeValues)
+        data.put("summary", summary)
+        val progress = formTracker.progress()
+        if (progress.total > 0) data.put("progress", JSONObject().put("total", progress.total).put("verified", progress.verified).put("pending", progress.pending))
+        // OCR location hints for browser/WebView forms. They are hints only, never targets.
+        val ocrHints = OcrFormAssist.targets(snap)
+        if (ocrHints.isNotEmpty()) {
+            data.put("ocr_hints", JSONArray().also { arr ->
+                for (h in ocrHints) {
+                    arr.put(JSONObject().put("label", h.label.take(60)).put("x", h.x).put("y", h.y).put("likely_field", h.mayBeField))
+                }
+            })
+        }
+        val message = "Found ${index.fields.size} field(s) in form version ${index.version}" +
+            if (summary.isNotBlank()) ": $summary." else "."
+        val hint = when {
+            index.fields.isEmpty() && ocrHints.isNotEmpty() ->
+                "No accessible form fields are visible, but OCR found text. Use the 0-1000 ocr_hints coordinates only as location hints; tap a likely field, then verify what focused before typing. Ask the user to fill unreadable fields manually."
+            index.fields.isEmpty() ->
+                "No accessible form fields are visible. Web/WebView pages may expose only part of the form; ask the user to fill unreadable fields manually."
+            else -> "Use fill_field with a current field_id and formVersion. Dropdowns, option lists and date pickers are matched and verified automatically. Leave sensitive fields for the user. Stop before final submission."
+        }
+        val result = ActionResult(
+            success = true,
+            action = "inspect_form",
+            status = "inspected",
+            message = message,
+            dispatched = false,
+            screenChanged = false,
+            verified = true,
+            previousVersion = snap.version,
+            newVersion = snap.version,
+            durationMs = (now() - started).coerceAtLeast(0),
+            hint = hint,
+            ocrUsed = state.ocrAttempted,
+            data = data,
+        )
+        memory.recordResult(
+            actionKey = action.loopKey(), summary = action.summary(), result = result,
+            baselineSignature = snap.signature, screenSignature = snap.signature,
+            isMutation = false, countMutation = false, countToolCall = countToolCall,
+        )
+        if (summary.isNotBlank()) emit(AgentPhase.THINKING, summary)
         return ExecutionOutcome(result, state)
     }
 
@@ -582,7 +657,9 @@ internal class ActionExecutor(
                 countToolCall = countToolCall, startedAt = started,
             )
         }
-        if (version != null && version != before.version) {
+        // fill_field may relocate a tracked field across scrolls, so its stale check runs during
+        // resolution below. Every other action stays strictly version-bound.
+        if (version != null && version != before.version && action !is FillFieldAction) {
             return rejected(
                 action = action, state = state0, status = "stale", stale = true,
                 message = "screenVersion $version is stale; the latest observed version is ${before.version}. No action was performed.",
@@ -610,7 +687,7 @@ internal class ActionExecutor(
         // Fresh pre-dispatch observation under the same public screenVersion. It keeps node
         // lookups accurate when dynamic content changed without a new observation, and lets us
         // safely re-bind the model's element id instead of trusting a stale accessibility node.
-        val observeBase = runtime.freshBaseline().also { runtime.adopt(it) }
+        var observeBase = runtime.freshBaseline().also { runtime.adopt(it) }
         val baseSnap = observeBase.snapshot
 
         fun sameElement(a: UiElement, b: UiElement): Boolean =
@@ -672,6 +749,125 @@ internal class ActionExecutor(
             )
         }
 
+        // fill_field: resolve the current field reference, approved value and limits before safety.
+        if (operationalAction is FillFieldAction) {
+            var fill = operationalAction
+            var index = formTracker.indexFor(fill.formVersion)
+            var res = FieldResolver.resolve(index, fill.fieldId, fill.formVersion, before.version)
+            // Automatic scroll recovery: locate a field that moved offscreen or whose reference
+            // became stale because of an earlier scroll. The stable field key must match exactly;
+            // [ScrollRecoveryEngine] bounds the scroll loop and stops on cycles or no new fields.
+            if (res is FieldResolution.Rejected && (res.status == "stale" || res.status == "missing_field")) {
+                val prior = formTracker.fieldByRef(fill.fieldId, fill.formVersion)
+                if (prior != null) {
+                    emit(AgentPhase.OBSERVING, "Reading form")
+                    val scroller = ScrollRecoveryEngine(executorFormOps(startEpoch), formTracker, maxSteps = 10)
+                    val found = scroller.findField { candidate -> candidate.key == prior.key }
+                    if (found.found && found.field != null) {
+                        fill = fill.copy(fieldId = found.field.ref, formVersion = found.index.version)
+                        index = found.index
+                        observeBase = found.state
+                        res = FieldResolver.resolve(index, fill.fieldId, fill.formVersion, found.state.snapshot.version)
+                    } else {
+                        return rejected(
+                            action = action, state = found.state, status = "stale", stale = true,
+                            message = "Field ${fill.fieldId} (${prior.displayLabel.take(40)}) is not visible after scrolling (${found.stopReason.replace('_', ' ')}). No action was performed.",
+                            hint = "Call inspect_form and use current field ids, or ask the user to scroll to the field.",
+                            countToolCall = countToolCall, startedAt = started,
+                        )
+                    }
+                }
+            }
+            when (res) {
+                is FieldResolution.Rejected -> return rejected(
+                    action = action, state = observeBase, status = res.status, message = res.message,
+                    hint = "Call inspect_form again and use current field ids, or ask the user for the missing information.",
+                    countToolCall = countToolCall, startedAt = started,
+                )
+                is FieldResolution.Found -> {
+                    val field = res.field
+                    val element = observeBase.snapshot.element(field.elementId)
+                        ?: observeBase.snapshot.elements.firstOrNull { candidate ->
+                            candidate.role == field.role && candidate.resourceShort == field.key.resourceShort &&
+                                (field.key.resourceShort.isNotBlank() || FormFieldIndex.norm(candidate.label) == FormFieldIndex.norm(field.label))
+                        }
+                    if (element == null) {
+                        val fresh = runtime.capture(includeOcr = null, reason = "element_gone")
+                        return rejected(
+                            action = action, state = fresh, status = "stale", stale = true,
+                            message = "Field ${field.ref} (${field.displayLabel.take(40)}) is no longer on screen. No action was performed.",
+                            hint = "Call inspect_form again and use current field ids.",
+                            countToolCall = countToolCall, startedAt = started,
+                        )
+                    }
+                    if (!element.enabled) {
+                        return rejected(
+                            action = action, state = observeBase, status = "disabled",
+                            message = "Field ${field.displayLabel.take(40)} is disabled. Skip it.",
+                            countToolCall = countToolCall, startedAt = started,
+                        )
+                    }
+                    var literal = fill.resolvedValue ?: fill.value ?: fill.valueRef?.let { approvedValues.resolve(it) }
+                    if (literal == null) {
+                        return rejected(
+                            action = action, state = observeBase, status = "value_not_approved",
+                            message = "No approved value is available for field ${field.displayLabel.take(40)}. Ask the user for the value.",
+                            hint = "Ask the user for the missing detail. Never invent a value.",
+                            countToolCall = countToolCall, startedAt = started,
+                        )
+                    }
+                    if (literal.isEmpty() || literal.length > TextEditPlanner.MAX_TYPED_CHARS) {
+                        return rejected(
+                            action = action, state = observeBase, status = "invalid",
+                            message = "The value for field ${field.displayLabel.take(40)} is empty or longer than ${TextEditPlanner.MAX_TYPED_CHARS} characters.",
+                            countToolCall = countToolCall, startedAt = started,
+                        )
+                    }
+                    // Limits come from explicit arguments, the field maxLength and labels/hints/errors.
+                    val detected = LimitGuard.detectLimits(
+                        listOf(field.displayLabel, element.hint, element.errorText, field.error).joinToString(" "),
+                    )
+                    val maxWords = fill.maxWords ?: detected.first
+                    val maxChars = fill.maxChars ?: detected.second ?: element.maxLength.takeIf { it > 0 }
+                    val mode = if (fill.limitMode == "exactly") LimitMode.EXACTLY else LimitMode.AT_MOST
+                    var shortenedFromWords: Int? = null
+                    if (element.editable && fill.replace) {
+                        val violation = LimitGuard.validate(literal, maxWords, maxChars, mode)
+                        if (violation != null && mode == LimitMode.AT_MOST && (maxWords != null || maxChars != null)) {
+                            // Authorized text over a limit: deterministic extractive shortening only.
+                            // No words are added or rewritten; the result is validated before writing.
+                            val shortened = TextShortener.shorten(literal, maxWords, maxChars)
+                            if (shortened.changed && shortened.text.isNotEmpty() &&
+                                LimitGuard.validate(shortened.text, maxWords, maxChars, mode) == null
+                            ) {
+                                shortenedFromWords = shortened.originalWords
+                                literal = shortened.text
+                                emit(AgentPhase.RECOVERING, "Correcting error")
+                            }
+                        }
+                        val remaining = LimitGuard.validate(literal, maxWords, maxChars, mode)
+                        if (remaining != null) {
+                            return rejected(
+                                action = action, state = observeBase, status = "limit_exceeded",
+                                message = remaining.message,
+                                hint = "Shorten or adjust the text for field ${field.displayLabel.take(40)} and call fill_field again. Never split an unsafe write.",
+                                countToolCall = countToolCall, startedAt = started,
+                            )
+                        }
+                    }
+                    val progress = formTracker.progress()
+                    if (progress.total > 0) {
+                        emit(AgentPhase.ACTING, "Filling ${minOf(progress.verified + 1, progress.total)} of ${progress.total}")
+                    }
+                    operationalAction = fill.copy(
+                        elementId = element.id, resolvedValue = literal,
+                        shortened = shortenedFromWords != null, shortenedFromWords = shortenedFromWords,
+                    )
+                    targetElement = element
+                }
+            }
+        }
+
         var resolvedPackage: String? = null
         var resolvedLabel: String = ""
         if (action is OpenAppAction) {
@@ -702,10 +898,12 @@ internal class ActionExecutor(
             return interruptedBeforeDispatch(action, currentState(), countToolCall, started)
         }
 
-        // Safety policy: block, confirm, or allow.
+        // Safety policy: block, confirm, or allow. fill_field carries its resolved element id
+        // from the fresh baseline, so classify against that snapshot.
+        val safetySnapshot = if (operationalAction is FillFieldAction) observeBase.snapshot else before
         val decision = SafetyPolicy.classify(
-            action = action, snapshot = before,
-            packageName = before.packageName, appLabel = before.appLabel,
+            action = operationalAction, snapshot = safetySnapshot,
+            packageName = safetySnapshot.packageName, appLabel = safetySnapshot.appLabel,
             answerOnly = answerOnly,
         )
         island.application.value = resolvedPackage ?: before.packageName
@@ -781,13 +979,65 @@ internal class ActionExecutor(
                 dispatched = dispatch.dispatched, screenChanged = false, verified = false,
                 previousVersion = before.version, newVersion = snap.version,
                 durationMs = (now() - started).coerceAtLeast(0), hint = dispatch.hint,
+                interrupted = dispatch.interrupted,
             )
             memory.recordResult(
                 actionKey = action.loopKey(), summary = summary, result = result,
                 baselineSignature = verifyBase.snapshot.signature, screenSignature = snap.signature,
                 isMutation = true, countMutation = dispatch.dispatched, countToolCall = countToolCall,
             )
+            (operationalAction as? FillFieldAction)?.let { fill ->
+                val state = when {
+                    dispatch.interrupted -> FieldState.UNVERIFIED
+                    result.status in setOf("sensitive_field", "consent_required", "needs_input", "ambiguous_option", "option_not_found", "unsupported_control") -> FieldState.BLOCKED
+                    else -> FieldState.NEEDS_INPUT
+                }
+                updateFormStatus(fill, state)
+            }
             return ExecutionOutcome(result, afterState)
+        }
+
+        if (dispatch.noOp) {
+            val state = currentState()
+            val snap = state.snapshot
+            val result = ActionResult(
+                success = true, action = name, status = "verified_noop", message = dispatch.message,
+                dispatched = false, screenChanged = false, verified = true,
+                previousVersion = before.version, newVersion = snap.version,
+                durationMs = (now() - started).coerceAtLeast(0),
+                hint = "Nothing was changed. Continue with the next field.",
+                data = JSONObject().put("field_status", "verified").put("value_verified", true)
+                    .also { (operationalAction as? FillFieldAction)?.let { f -> it.put("field_id", f.fieldId) } },
+            )
+            memory.recordResult(
+                actionKey = action.loopKey(), summary = summary, result = result,
+                baselineSignature = verifyBase.snapshot.signature, screenSignature = snap.signature,
+                isMutation = true, countMutation = false, countToolCall = countToolCall,
+            )
+            (operationalAction as? FillFieldAction)?.let { updateFormStatus(it, FieldState.VERIFIED) }
+            return ExecutionOutcome(result, state)
+        }
+
+        if (dispatch.selectionOutcome != null) {
+            return selectionResult(
+                action = action, name = name, summary = summary, fill = operationalAction as? FillFieldAction,
+                dispatch = dispatch, verifyBase = verifyBase, before = before,
+                countToolCall = countToolCall, started = started,
+            )
+        }
+        if (dispatch.textPlan != null) {
+            return verifyTextDispatch(
+                action = action, name = name, summary = summary, fill = operationalAction as? FillFieldAction,
+                dispatch = dispatch, verifyBase = verifyBase, before = before, startEpoch = startEpoch,
+                countToolCall = countToolCall, started = started,
+            )
+        }
+        if (dispatch.controlTarget != null && dispatch.controlDesired != null) {
+            return verifyControlDispatch(
+                action = action, name = name, summary = summary, fill = operationalAction as? FillFieldAction,
+                dispatch = dispatch, verifyBase = verifyBase, before = before, startEpoch = startEpoch,
+                countToolCall = countToolCall, started = started,
+            )
         }
 
         emit(AgentPhase.VERIFYING, "Checking screen response")
@@ -928,6 +1178,7 @@ internal class ActionExecutor(
     ): DispatchResult = when (action) {
         is TapAction -> dispatchTap(action, state, targetElement)
         is TypeTextAction -> dispatchType(action, state, targetElement)
+        is FillFieldAction -> dispatchFillField(action, state, targetElement)
         is PressKeyAction -> dispatchKey(action)
         is ScrollAction -> dispatchScroll(action, state, targetElement)
         is SwipeAction -> dispatchSwipe(action)
@@ -1009,20 +1260,265 @@ internal class ActionExecutor(
                 }
             }
         }
-        val outcome = controller.typeText(action.text, action.replace)
-        if (!outcome.ok) {
-            val why = when (outcome.reason) {
-                "no_editable_focus" -> "No editable text field is focused; no text was entered."
-                "select_all_failed" -> "Existing text in the field could not be selected, so it was not replaced."
-                else -> "The text could not be committed to the focused field."
+        // Read the complete current value locally. Never plan a word count, equality or
+        // replacement range from the snapshot preview.
+        val target = element ?: state.snapshot.element(state.snapshot.focusedEditableId)
+        val reading = controller.readFocusedEditor()
+        val mask = FieldValueCompare.maskFor(
+            target?.label.orEmpty(), target?.hint.orEmpty(), target?.resourceId.orEmpty(), target?.inputType ?: 0,
+        )
+        return when (val plan = TextEditPlanner.plan(reading, action.text, action.replace)) {
+            is TextEditPlan.Blocked -> DispatchResult(
+                false, status = plan.reason,
+                message = blockMessage(plan.reason),
+                hint = if (plan.reason == "sensitive_field") {
+                    "Ask the user to type it themselves. Never try to work around this block."
+                } else {
+                    "The field value cannot be read safely, so nothing was changed. Ask the user to fill this field manually."
+                },
+            )
+            is TextEditPlan.AlreadyPresent -> DispatchResult(
+                ok = true, dispatched = false, noOp = true, status = "verified_noop",
+                message = "The field already contains the intended value; nothing was typed.",
+                expect = Expectation.CHANGE, textMask = mask,
+            )
+            is TextEditPlan.Write -> {
+                val outcome = controller.applyTextPlan(plan)
+                if (!outcome.ok) {
+                    DispatchResult(
+                        false, status = outcome.reason.ifBlank { "type_failed" },
+                        message = blockMessage(outcome.reason),
+                        hint = "The field was not changed. Inspect the fresh screen state before any new attempt.",
+                        textMask = mask,
+                    )
+                } else {
+                    DispatchResult(
+                        ok = true, dispatched = true, expect = Expectation.CHANGE, verifyTimeoutMs = 1800L,
+                        textPlan = plan, textTarget = target, textMask = mask,
+                    )
+                }
             }
-            return DispatchResult(
-                false, status = outcome.reason.ifBlank { "type_failed" }, message = why,
-                hint = "Tap a visible editable field first, or use press_key/delete to edit the current field.",
+        }
+    }
+
+    private fun blockMessage(reason: String): String = when (reason) {
+        "no_editable_focus" -> "No editable text field is focused; no text was entered."
+        "select_all_failed" -> "Existing text in the field could not be selected, so it was not replaced."
+        "selection_failed" -> "The selection did not cover the full original value, so the field was not replaced."
+        "selection_unknown" -> "The insertion point could not be read safely, so no text was entered."
+        "value_changed" -> "The field changed before the write, so no text was entered."
+        "focus_lost" -> "Focus left the field before the write, so no text was entered."
+        "unreadable_field" -> "The current field value could not be read, so it was not replaced or overwritten."
+        "sensitive_field" -> "Passwords, PINs, card numbers and other sensitive fields are never filled automatically. Ask the user to type it themselves."
+        "commit_failed" -> "The text could not be committed to the field."
+        else -> "The text could not be written to the field."
+    }
+
+    private fun parseDesiredBool(value: String): Boolean? = when (value.trim().lowercase()) {
+        "true", "yes", "on", "1", "checked", "select", "tick" -> true
+        "false", "no", "off", "0", "unchecked", "deselect", "clear" -> false
+        else -> null
+    }
+
+    private suspend fun dispatchFillField(action: FillFieldAction, state: ScreenState, element: UiElement?): DispatchResult {
+        val el = element ?: return DispatchResult(
+            false, status = "missing_field",
+            message = "The field is no longer available. Call inspect_form again.",
+        )
+        val value = action.resolvedValue ?: return DispatchResult(
+            false, status = "value_missing", message = "No approved value is available for this field.",
+        )
+        if (el.role in setOf("checkbox", "radio", "switch")) {
+            val desired = parseDesiredBool(value)
+            if (desired != null) {
+                if (el.checked == desired) {
+                    return DispatchResult(
+                        ok = true, dispatched = false, noOp = true, status = "verified_noop",
+                        message = "The control already has the requested state; it was not toggled.",
+                        controlTarget = el, controlDesired = desired,
+                    )
+                }
+                val node = state.node(el.id)
+                    ?: return DispatchResult(false, status = "missing_field", message = "The control is no longer available. Call inspect_form again.")
+                val clicked = when (val click = controller.clickNode(node, false)) {
+                    is NodeClickResult.Handled -> true
+                    is NodeClickResult.Fallback -> controller.tapPhysical(click.centerX, click.centerY, false)
+                    NodeClickResult.Stale, is NodeClickResult.Rejected -> false
+                }
+                if (!clicked) {
+                    return DispatchResult(false, status = "dispatch_failed", message = "The control could not be tapped. No change was made.")
+                }
+                return DispatchResult(
+                    ok = true, dispatched = true, expect = Expectation.CHANGE, verifyTimeoutMs = 1500L,
+                    controlTarget = el, controlDesired = desired,
+                )
+            }
+            // A non-boolean value selects a named option in a radio/checkbox group.
+            if (el.role == "switch") {
+                return DispatchResult(
+                    false, status = "invalid_value",
+                    message = "For a switch give true or false as the value.",
+                )
+            }
+            val multiple = el.role == "checkbox"
+            val values = if (multiple) value.split(',').map { it.trim() }.filter { it.isNotEmpty() } else listOf(value)
+            emit(AgentPhase.ACTING, "Selecting ${el.label.take(30).ifBlank { "option" }}")
+            return selectionDispatch(el, values, multiple)
+        }
+        if (!el.editable) {
+            val kind = SelectionPlanner.controlKind(el)
+            if (kind == SelectionKind.UNSUPPORTED) {
+                if (el.text.isNotBlank() && el.text == value) {
+                    return DispatchResult(
+                        ok = true, dispatched = false, noOp = true, status = "verified_noop",
+                        message = "The field already shows the requested option; nothing was changed.",
+                    )
+                }
+                return DispatchResult(
+                    false, status = "needs_input",
+                    message = "This ${el.role} could not be identified as a selectable control. Ask the user to choose it manually.",
+                    hint = "Do not guess options or type into an unidentified control.",
+                )
+            }
+            val multiple = SelectionPlanner.isMultipleControl(el, kind)
+            val values = if (multiple) value.split(',').map { it.trim() }.filter { it.isNotEmpty() } else listOf(value)
+            emit(AgentPhase.ACTING, if (kind == SelectionKind.DATE_PICKER) "Selecting date" else "Selecting ${el.label.take(30).ifBlank { "option" }}")
+            return selectionDispatch(el, values, multiple)
+        }
+        // Editable date inputs use the verified text pipeline with a clear ISO value when parseable.
+        val textToWrite = if (SelectionPlanner.dateControl(el)) {
+            SelectionPlanner.parseDate(value)?.let { SelectionPlanner.formatIso(it) } ?: value
+        } else value
+        val inner = TypeTextAction(
+            text = textToWrite, elementId = el.id, replace = action.replace, screenVersion = state.snapshot.version,
+        )
+        return dispatchType(inner, state, el)
+    }
+
+    /** Opens and drives a selection control through [SelectionEngine]; verification happens inside. */
+    private suspend fun selectionDispatch(el: UiElement, values: List<String>, multiple: Boolean): DispatchResult {
+        val ops = executorFormOps(interruption.current)
+        return when (val outcome = SelectionEngine(ops).select(el, values, multiple, el.label)) {
+            is SelectionOutcome.Selected -> DispatchResult(
+                ok = true, dispatched = true, status = "verified", message = "", selectionOutcome = outcome,
+            )
+            is SelectionOutcome.AlreadySelected -> DispatchResult(
+                ok = true, dispatched = false, noOp = true, status = "verified_noop", message = "", selectionOutcome = outcome,
+            )
+            is SelectionOutcome.TextEntry -> {
+                // An editable date control was handled before this path; keep a safe fallback.
+                DispatchResult(false, status = "needs_input", message = "This control needs text entry.", selectionOutcome = outcome)
+            }
+            is SelectionOutcome.Blocked -> DispatchResult(
+                false, status = outcome.status, message = outcome.message,
+                hint = outcome.hint.ifBlank { "Ask the user for the correct value. Do not guess." },
+                selectionOutcome = outcome,
+            )
+            is SelectionOutcome.Failed -> DispatchResult(
+                false, status = outcome.status, message = outcome.message,
+                hint = "Inspect the field in the fresh screen state before any new attempt.", selectionOutcome = outcome,
+            )
+            is SelectionOutcome.Interrupted -> DispatchResult(
+                false, status = "interrupted", message = "Interrupted by the user before the selection was verified.",
+                interrupted = true, selectionOutcome = outcome,
             )
         }
-        return DispatchResult(true, dispatched = true, expect = Expectation.CHANGE, verifyTimeoutMs = 1500L)
     }
+
+    /** Builds the verified outcome for a selection control without a second generic verification. */
+    private suspend fun selectionResult(
+        action: AgentAction, name: String, summary: String, fill: FillFieldAction?,
+        dispatch: DispatchResult, verifyBase: ScreenState, before: ScreenSnapshot,
+        countToolCall: Boolean, started: Long,
+    ): ExecutionOutcome {
+        val outcome = dispatch.selectionOutcome
+        val afterState = currentState()
+        val snap = afterState.snapshot
+        val ok = dispatch.ok
+        val selected = when (outcome) {
+            is SelectionOutcome.Selected -> outcome.values
+            is SelectionOutcome.AlreadySelected -> outcome.values
+            else -> emptyList()
+        }
+        val data = JSONObject().put("field_status", if (ok) "verified" else dispatch.status)
+            .put("selection_verified", ok)
+            .also { if (fill != null) it.put("field_id", fill.fieldId) }
+        if (selected.isNotEmpty()) data.put("selected", JSONArray(selected.map { it.take(80) }))
+        val result = ActionResult(
+            success = ok, action = name, status = dispatch.status, message = dispatch.message,
+            dispatched = dispatch.dispatched, screenChanged = snap.signature != verifyBase.snapshot.signature,
+            verified = ok, previousVersion = before.version, newVersion = snap.version,
+            durationMs = (now() - started).coerceAtLeast(0), interrupted = dispatch.interrupted,
+            hint = dispatch.hint, data = data,
+        )
+        memory.recordResult(
+            actionKey = action.loopKey(), summary = summary, result = result,
+            baselineSignature = verifyBase.snapshot.signature, screenSignature = snap.signature,
+            isMutation = true, countMutation = dispatch.dispatched, countToolCall = countToolCall,
+        )
+        if (fill != null) {
+            updateFormStatus(
+                fill,
+                when {
+                    ok -> FieldState.VERIFIED
+                    dispatch.interrupted -> FieldState.UNVERIFIED
+                    dispatch.status in setOf("ambiguous_option", "option_not_found", "unsupported_control") -> FieldState.BLOCKED
+                    else -> FieldState.NEEDS_INPUT
+                },
+            )
+        }
+        return ExecutionOutcome(result, afterState)
+    }
+
+    /** Adapter that connects the pure form flow engines to the real device/runtime primitives. */
+    private inner class ExecutorFormOps(private val sessionEpoch: Long) : FormDeviceOps {
+        override suspend fun snapshot(): ScreenState = currentState()
+        override suspend fun capture(reason: String): ScreenState =
+            runtime.capture(includeOcr = null, reason = reason)
+
+        override suspend fun click(elementId: String): Boolean {
+            val state = currentState()
+            val node = state.node(elementId) ?: return false
+            return when (val click = controller.clickNode(node, false)) {
+                is NodeClickResult.Handled -> true
+                is NodeClickResult.Fallback -> controller.tapPhysical(click.centerX, click.centerY, false)
+                NodeClickResult.Stale, is NodeClickResult.Rejected -> false
+            }
+        }
+
+        override suspend fun typeIntoSearch(elementId: String, text: String): Boolean {
+            if (!click(elementId)) return false
+            var focused = false
+            val focusDeadline = now() + 700L
+            while (now() < focusDeadline) {
+                runtime.awaitTick(60L)
+                val snap = runtime.capture(includeOcr = null, reason = "selection_focus").snapshot
+                val focusedId = snap.focusedEditableId ?: snap.focusedElementId
+                val target = snap.element(focusedId) ?: snap.element(elementId)
+                if (focusedId != null && target?.role == "textbox" && target.editable) { focused = true; break }
+            }
+            if (!focused) return false
+            val reading = controller.readFocusedEditor()
+            val plan = TextEditPlanner.plan(reading, text, replace = true)
+            if (plan !is TextEditPlan.Write) return plan is TextEditPlan.AlreadyPresent
+            return controller.applyTextPlan(plan).ok
+        }
+
+        override suspend fun pressKey(key: String): Boolean = controller.pressKey(key)
+
+        override suspend fun scroll(direction: String, elementId: String?): Boolean {
+            val state = currentState()
+            val el = elementId?.let { state.snapshot.element(it) }
+            val dispatch = dispatchScroll(ScrollAction(direction, elementId, state.snapshot.version), state, el)
+            return dispatch.ok
+        }
+
+        override suspend fun awaitTick(ms: Long): Boolean = runtime.awaitTick(ms)
+        override fun interrupted(): Boolean = island.paused.value || interruption.current != sessionEpoch
+        override fun now(): Long = this@ActionExecutor.now()
+    }
+
+    private fun executorFormOps(epoch: Long): FormDeviceOps = ExecutorFormOps(epoch)
 
     private fun sameControl(a: UiElement, b: UiElement): Boolean {
         if (a.role != b.role || a.editable != b.editable) return false
@@ -1163,6 +1659,335 @@ internal class ActionExecutor(
             ok = true, dispatched = true, expect = Expectation.CHANGE, verifyTimeoutMs = 3200L,
             targetPackage = pkg, successMessage = label.ifBlank { pkg },
         )
+    }
+
+    // ---------------------------------------------------------------- form and text verification
+
+    private fun updateFormStatus(fill: FillFieldAction, state: FieldState) {
+        val field = formTracker.indexFor(fill.formVersion)?.field(fill.fieldId) ?: return
+        formTracker.setStatus(field.key, state)
+        val progress = formTracker.progress()
+        val line = when {
+            progress.total == 0 -> formTracker.summaryLine()
+            progress.pending == 0 && progress.needsHelp == 0 -> "Ready for review · ${progress.verified} of ${progress.total} filled"
+            state == FieldState.INVALID -> "Correcting error · ${progress.verified} of ${progress.total} filled"
+            state == FieldState.VERIFIED -> "Filling ${progress.verified} of ${progress.total}"
+            progress.needsHelp > 0 -> "Needs your input · ${progress.verified} of ${progress.total} filled"
+            else -> "Filling ${progress.verified} of ${progress.total}"
+        }
+        if (line.isNotBlank()) emit(AgentPhase.THINKING, line)
+    }
+
+    /** Local reading of the same field after a text commit. Never echoes the value. */
+    private suspend fun observeTextTarget(state: ScreenState, target: UiElement?): EditorReading {
+        if (target == null) return controller.readEditor(null)
+        val el = state.snapshot.elements.firstOrNull { sameControl(it, target) && it.editable }
+            ?: state.snapshot.elements.firstOrNull { it.id == target.id && it.editable }
+            ?: return EditorReading(text = null, fieldPresent = false, focused = false)
+        val node = state.node(el.id)
+        val reading = controller.readEditor(node)
+        return reading.copy(
+            focused = (el.focused || reading.focused) && reading.fieldPresent,
+            validationError = reading.validationError.ifBlank { el.errorText },
+            invalid = reading.invalid || el.invalid,
+        )
+    }
+
+    private suspend fun interruptedTextOutcome(
+        action: AgentAction, name: String, summary: String, fill: FillFieldAction?,
+        dispatch: DispatchResult, verifyBase: ScreenState, before: ScreenSnapshot,
+        lastState: ScreenState, session: TextVerificationSession, startEpoch: Long,
+        countToolCall: Boolean, started: Long, verifyMs: Long,
+    ): ExecutionOutcome {
+        val obs = observeTextTarget(lastState, dispatch.textTarget)
+        val reconciled = session.reconcileCancelled(verifyMs, obs)
+        val verified = reconciled.status == TextStatus.VERIFIED
+        val result = ActionResult(
+            success = false, action = name, status = "interrupted",
+            message = if (verified) {
+                "Interrupted; the written value was already present when the field was checked."
+            } else {
+                "Interrupted by the user before the field value could be verified."
+            },
+            dispatched = true, screenChanged = lastState.snapshot.signature != verifyBase.snapshot.signature,
+            verified = false, previousVersion = before.version, newVersion = lastState.snapshot.version,
+            durationMs = (now() - started).coerceAtLeast(0), verifyMs = verifyMs, interrupted = true,
+            data = JSONObject().put("field_status", reconciled.status.wire).put("value_verified", verified)
+                .also { if (fill != null) it.put("field_id", fill.fieldId) },
+        )
+        memory.recordResult(
+            actionKey = action.loopKey(), summary = summary, result = result,
+            baselineSignature = verifyBase.snapshot.signature, screenSignature = lastState.snapshot.signature,
+            isMutation = true, countMutation = true, countToolCall = countToolCall,
+        )
+        if (fill != null) updateFormStatus(fill, if (verified) FieldState.VERIFIED else FieldState.UNVERIFIED)
+        return ExecutionOutcome(result, lastState)
+    }
+
+    private data class TextPoll(
+        val verdict: TextVerdict,
+        val state: ScreenState,
+        val interrupted: Boolean,
+        val elapsedMs: Long,
+        val session: TextVerificationSession,
+    )
+
+    /** Bounded postcondition poll shared by the retry and error-correction paths. */
+    private suspend fun pollText(
+        plan: TextEditPlan.Write, mask: FieldMask, timeoutMs: Long, target: UiElement?, startEpoch: Long,
+    ): TextPoll {
+        val session = TextVerificationSession(plan, mask, timeoutMs, validationSettleMs = 300L)
+        val start = now()
+        var verdict: TextVerdict? = null
+        var interrupted = false
+        var state = currentState()
+        while (true) {
+            if (interruption.current != startEpoch) { interrupted = true; break }
+            val remaining = timeoutMs - (now() - start)
+            if (remaining <= 0) break
+            runtime.awaitTick(minOf(90L, remaining))
+            if (interruption.current != startEpoch) { interrupted = true; break }
+            state = runtime.capture(includeOcr = null, reason = "text_verify_recovery")
+            verdict = session.observe(now() - start, observeTextTarget(state, target))
+            if (verdict != null) break
+        }
+        val elapsed = (now() - start).coerceAtLeast(0)
+        val final = if (interrupted) {
+            session.reconcileCancelled(elapsed, observeTextTarget(state, target))
+        } else verdict ?: session.timeout()
+        return TextPoll(final, state, interrupted, elapsed, session)
+    }
+
+    private suspend fun verifyTextDispatch(
+        action: AgentAction, name: String, summary: String, fill: FillFieldAction?,
+        dispatch: DispatchResult, verifyBase: ScreenState, before: ScreenSnapshot,
+        startEpoch: Long, countToolCall: Boolean, started: Long,
+    ): ExecutionOutcome {
+        val plan = dispatch.textPlan ?: return interruptedBeforeDispatch(action, currentState(), countToolCall, started)
+        emit(AgentPhase.VERIFYING, "Verifying details")
+        val session = TextVerificationSession(plan, dispatch.textMask, dispatch.verifyTimeoutMs, validationSettleMs = 300L)
+        val verifyStart = now()
+        var verdict: TextVerdict? = null
+        var interrupted = false
+        var lastState = currentState()
+        while (true) {
+            if (interruption.current != startEpoch) { interrupted = true; break }
+            val remaining = session.timeoutMs - (now() - verifyStart)
+            if (remaining <= 0) break
+            runtime.awaitTick(minOf(90L, remaining))
+            if (interruption.current != startEpoch) { interrupted = true; break }
+            // Bounded polling fallback: capture even when no UI event arrived, because an
+            // unrelated keyboard animation must not hide a failed or delayed write.
+            val state = runtime.capture(includeOcr = null, reason = "text_verify")
+            lastState = state
+            verdict = session.observe(now() - verifyStart, observeTextTarget(state, dispatch.textTarget))
+            if (verdict != null) break
+        }
+        var verifyMsTotal = (now() - verifyStart).coerceAtLeast(0)
+        if (interrupted) {
+            return interruptedTextOutcome(
+                action, name, summary, fill, dispatch, verifyBase, before, lastState, session,
+                startEpoch, countToolCall, started, verifyMsTotal,
+            )
+        }
+        var finalVerdict = verdict ?: session.timeout()
+        var recoveryAttempts = 0
+        // Retry once only when there is evidence that no write occurred and the target is still
+        // safe and unchanged. Never repeat an uncertain insertion.
+        if (finalVerdict.status == TextStatus.VALUE_MISMATCH && finalVerdict.canRetry && recoveryAttempts == 0 &&
+            session.hasEvidenceNoWrite() && !island.paused.value && interruption.current == startEpoch &&
+            memory.recoveryAttempts < memory.budget.maxRecoveryAttempts
+        ) {
+            val currentObs = observeTextTarget(lastState, dispatch.textTarget)
+            if (session.safetyForRetry(currentObs)) {
+                recoveryAttempts = 1
+                memory.countRecovery()
+                emit(AgentPhase.RECOVERING, "Retrying the commit once after a confirmed no-write")
+                val retryPlan = TextEditPlanner.plan(currentObs, plan.literal, replace = true)
+                if (retryPlan is TextEditPlan.Write && retryPlan.originalValue == plan.originalValue) {
+                    val retryOutcome = controller.applyTextPlan(retryPlan)
+                    if (retryOutcome.ok) {
+                        val retrySession = TextVerificationSession(retryPlan, dispatch.textMask, dispatch.verifyTimeoutMs, validationSettleMs = 300L)
+                        val retryStart = now()
+                        var retryVerdict: TextVerdict? = null
+                        var retryInterrupted = false
+                        while (true) {
+                            if (interruption.current != startEpoch) { retryInterrupted = true; break }
+                            val remaining = retrySession.timeoutMs - (now() - retryStart)
+                            if (remaining <= 0) break
+                            runtime.awaitTick(minOf(90L, remaining))
+                            if (interruption.current != startEpoch) { retryInterrupted = true; break }
+                            val state = runtime.capture(includeOcr = null, reason = "text_verify_retry")
+                            lastState = state
+                            retryVerdict = retrySession.observe(now() - retryStart, observeTextTarget(state, dispatch.textTarget))
+                            if (retryVerdict != null) break
+                        }
+                        verifyMsTotal += (now() - retryStart).coerceAtLeast(0)
+                        if (retryInterrupted) {
+                            return interruptedTextOutcome(
+                                action, name, summary, fill, dispatch, verifyBase, before, lastState, retrySession,
+                                startEpoch, countToolCall, started, verifyMsTotal,
+                            )
+                        }
+                        finalVerdict = retryVerdict ?: retrySession.timeout()
+                    } else {
+                        finalVerdict = finalVerdict.copy(
+                            message = "The retry could not be committed (${retryOutcome.reason.replace('_', ' ')}). The field result is unverified.",
+                        )
+                    }
+                }
+            }
+        }
+        // Automatic error recovery: when the page shows a word/character limit error on an
+        // authorized value, shorten the current field text extractively (never invent facts),
+        // validate the count, replace the field and verify that the error disappears.
+        if (finalVerdict.status == TextStatus.VALIDATION_ERROR && fill != null && recoveryAttempts == 0 &&
+            !island.paused.value && interruption.current == startEpoch &&
+            memory.recoveryAttempts < memory.budget.maxRecoveryAttempts
+        ) {
+            val currentObs = observeTextTarget(lastState, dispatch.textTarget)
+            val fieldMeta = formTracker.indexFor(fill.formVersion)?.field(fill.fieldId)
+            val fieldEl = dispatch.textTarget?.let { lastState.snapshot.element(it.id) }
+            val detected = LimitGuard.detectLimits(
+                listOf(
+                    finalVerdict.validationError, currentObs.validationError,
+                    fieldMeta?.error.orEmpty(), fieldMeta?.label.orEmpty(), fieldEl?.hint.orEmpty(),
+                ).joinToString(" "),
+            )
+            val maxWords = fill.maxWords ?: detected.first
+            val maxChars = fill.maxChars ?: detected.second ?: fieldEl?.maxLength?.takeIf { it > 0 }
+            val textNow = currentObs.text
+            if ((maxWords != null || maxChars != null) && textNow != null && !currentObs.secured &&
+                LimitGuard.validate(textNow, maxWords, maxChars, LimitMode.AT_MOST) != null
+            ) {
+                val shortened = TextShortener.shorten(textNow, maxWords, maxChars)
+                if (shortened.changed && shortened.text.isNotEmpty() &&
+                    LimitGuard.validate(shortened.text, maxWords, maxChars, LimitMode.AT_MOST) == null
+                ) {
+                    val correctedPlan = TextEditPlanner.plan(currentObs, shortened.text, replace = true)
+                    if (correctedPlan is TextEditPlan.Write) {
+                        recoveryAttempts = 1
+                        memory.countRecovery()
+                        emit(AgentPhase.RECOVERING, "Correcting error")
+                        val outcome = controller.applyTextPlan(correctedPlan)
+                        if (outcome.ok) {
+                            val poll = pollText(correctedPlan, dispatch.textMask, dispatch.verifyTimeoutMs, dispatch.textTarget, startEpoch)
+                            verifyMsTotal += poll.elapsedMs
+                            if (poll.interrupted) {
+                                return interruptedTextOutcome(
+                                    action, name, summary, fill, dispatch, verifyBase, before, poll.state, poll.session,
+                                    startEpoch, countToolCall, started, verifyMsTotal,
+                                )
+                            }
+                            lastState = poll.state
+                            finalVerdict = poll.verdict
+                        } else {
+                            finalVerdict = finalVerdict.copy(
+                                message = "A limit error was detected and shortening was attempted, but the corrected value could not be committed (${outcome.reason.replace('_', ' ')}). The field result is unverified.",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val verified = finalVerdict.status == TextStatus.VERIFIED
+        val hint = when (finalVerdict.status) {
+            TextStatus.VERIFIED -> if (fill?.shortened == true) "The value was shortened to fit the field limit and the validation error cleared." else ""
+            TextStatus.VALIDATION_ERROR -> "Read the field error and fix this specific field within the task budget."
+            TextStatus.FOCUS_LOST -> "Focus left the field. Inspect the fresh screen and do not repeat the write blindly."
+            TextStatus.VALUE_MISMATCH -> "The field did not receive the intended value. Inspect it before any new attempt; never repeat an uncertain insertion."
+            TextStatus.BLOCKED -> "Ask the user to handle this field manually."
+            TextStatus.UNVERIFIED -> "The result is unknown. Check the field before any further attempt."
+        }
+        val afterSnap = lastState.snapshot
+        val data = JSONObject().put("field_status", finalVerdict.status.wire).put("value_verified", verified)
+            .also { if (fill != null) it.put("field_id", fill.fieldId) }
+        if (fill?.shortened == true) data.put("text_shortened", true)
+        if (fill?.shortenedFromWords != null) data.put("shortened_from_words", fill.shortenedFromWords)
+        val result = ActionResult(
+            success = verified, action = name, status = finalVerdict.status.wire, message = finalVerdict.message,
+            dispatched = true, screenChanged = afterSnap.signature != verifyBase.snapshot.signature,
+            verified = verified, previousVersion = before.version, newVersion = afterSnap.version,
+            durationMs = (now() - started).coerceAtLeast(0), verifyMs = verifyMsTotal,
+            recoveryAttempts = recoveryAttempts, hint = hint, data = data,
+        )
+        memory.recordResult(
+            actionKey = action.loopKey(), summary = summary, result = result,
+            baselineSignature = verifyBase.snapshot.signature, screenSignature = afterSnap.signature,
+            isMutation = true, countMutation = true, countToolCall = countToolCall,
+        )
+        if (fill != null) {
+            val state = when (finalVerdict.status) {
+                TextStatus.VERIFIED -> FieldState.VERIFIED
+                TextStatus.VALIDATION_ERROR -> FieldState.INVALID
+                TextStatus.BLOCKED -> FieldState.BLOCKED
+                TextStatus.UNVERIFIED -> FieldState.UNVERIFIED
+                else -> FieldState.NEEDS_INPUT
+            }
+            updateFormStatus(fill, state)
+        }
+        return ExecutionOutcome(result, lastState)
+    }
+
+    private suspend fun verifyControlDispatch(
+        action: AgentAction, name: String, summary: String, fill: FillFieldAction?,
+        dispatch: DispatchResult, verifyBase: ScreenState, before: ScreenSnapshot,
+        startEpoch: Long, countToolCall: Boolean, started: Long,
+    ): ExecutionOutcome {
+        val target = dispatch.controlTarget ?: return interruptedBeforeDispatch(action, currentState(), countToolCall, started)
+        val desired = dispatch.controlDesired ?: false
+        emit(AgentPhase.VERIFYING, "Checking control state")
+        val verifyStart = now()
+        var matched = false
+        var interrupted = false
+        var afterState = currentState()
+        while (true) {
+            if (interruption.current != startEpoch) { interrupted = true; break }
+            val remaining = dispatch.verifyTimeoutMs - (now() - verifyStart)
+            if (remaining <= 0) break
+            runtime.awaitTick(minOf(90L, remaining))
+            if (interruption.current != startEpoch) { interrupted = true; break }
+            val state = runtime.capture(includeOcr = null, reason = "control_verify")
+            afterState = state
+            val el = state.snapshot.elements.firstOrNull { sameControl(it, target) || it.id == target.id }
+            if (el != null && el.checked == desired) { matched = true; break }
+        }
+        val verifyMs = (now() - verifyStart).coerceAtLeast(0)
+        val status = when {
+            interrupted -> "interrupted"
+            matched -> "verified"
+            else -> "value_mismatch"
+        }
+        val message = when {
+            interrupted -> "Interrupted by the user before the control state could be verified."
+            matched -> "Verified: the control now has the requested state."
+            else -> "The control state did not change as requested."
+        }
+        val result = ActionResult(
+            success = matched, action = name, status = status, message = message,
+            dispatched = true, screenChanged = afterState.snapshot.signature != verifyBase.snapshot.signature,
+            verified = matched, previousVersion = before.version, newVersion = afterState.snapshot.version,
+            durationMs = (now() - started).coerceAtLeast(0), verifyMs = verifyMs, interrupted = interrupted,
+            hint = if (matched) "" else "Inspect the control in the fresh screen state. Do not toggle it again.",
+            data = JSONObject().put("field_status", status).put("control_verified", matched)
+                .also { if (fill != null) it.put("field_id", fill.fieldId) },
+        )
+        memory.recordResult(
+            actionKey = action.loopKey(), summary = summary, result = result,
+            baselineSignature = verifyBase.snapshot.signature, screenSignature = afterState.snapshot.signature,
+            isMutation = true, countMutation = true, countToolCall = countToolCall,
+        )
+        if (fill != null) {
+            updateFormStatus(
+                fill,
+                when {
+                    matched -> FieldState.VERIFIED
+                    interrupted -> FieldState.UNVERIFIED
+                    else -> FieldState.NEEDS_INPUT
+                },
+            )
+        }
+        return ExecutionOutcome(result, afterState)
     }
 
     // ---------------------------------------------------------------- verification

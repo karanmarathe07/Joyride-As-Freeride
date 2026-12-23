@@ -203,6 +203,16 @@ class AccessibilityTreeEngine {
         val state = runCatching {
             if (Build.VERSION.SDK_INT >= 30) node.stateDescription?.toString().orEmpty() else ""
         }.getOrDefault("")
+        val inputTypeValue = runCatching { node.inputType }.getOrDefault(0)
+        val maxLength = runCatching { node.maxTextLength }.getOrDefault(-1)
+        val errorText = runCatching { node.error?.toString().orEmpty() }.getOrDefault("")
+        val contentInvalid = runCatching { node.isContentInvalid }.getOrDefault(false)
+        val showingHint = runCatching {
+            if (Build.VERSION.SDK_INT >= 26) node.isShowingHintText else false
+        }.getOrDefault(false)
+        val labeledByResource = runCatching {
+            node.labeledBy?.viewIdResourceName.orEmpty()
+        }.getOrDefault("")
         val actions = runCatching { node.actionList.map { it.id }.take(16) }.getOrDefault(emptyList())
         val children = ArrayList<RawNode>()
         val count = runCatching { node.childCount }.getOrDefault(0)
@@ -235,6 +245,12 @@ class AccessibilityTreeEngine {
             visible = visible,
             password = password,
             actions = actions,
+            labeledByResource = labeledByResource,
+            inputType = inputTypeValue,
+            maxLength = maxLength,
+            errorText = errorText,
+            invalid = contentInvalid,
+            showingHint = showingHint,
             children = children,
         )
     }

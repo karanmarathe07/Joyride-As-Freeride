@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Application — FreeRide Debug Fixture</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: sans-serif; margin: 0; padding: 0 16px 40px; font-size: 16px; color: #111; }
+  header { position: sticky; top: 0; background: #fff; padding: 10px 0; border-bottom: 1px solid #ddd; z-index: 5; }
+  footer { position: sticky; bottom: 0; background: #fff; padding: 8px 0; border-top: 1px solid #ddd; }
+  section { display: none; padding-bottom: 24px; }
+  section.active { display: block; }
+  label { display: block; margin-top: 14px; font-weight: 600; }
+  input, textarea, select, button { width: 100%; padding: 10px; font-size: 16px; margin-top: 4px; }
+  .err { color: #b00020; font-size: 14px; min-height: 18px; }
+  .hidden { display: none; }
+  .nested { height: 240px; overflow-y: auto; border: 1px solid #ccc; padding: 8px; }
+  .option-list { border: 1px solid #999; max-height: 180px; overflow-y: auto; display: none; }
+  .option-list.open { display: block; }
+  .option { padding: 10px; border-bottom: 1px solid #eee; cursor: pointer; }
+  .option.selected { background: #d1e7ff; }
+  .muted { color: #666; font-size: 13px; }
+</style>
+</head>
+<body>
+<header><strong id="formTitle">Job Application (Synthetic Fixture)</strong> <span class="muted" id="pageLabel">Page 1 of 3</span></header>
+
+<!-- PAGE 1: Personal information -->
+<section id="page1" class="active">
+  <h2>Personal information</h2>
+  <label for="fullName">Full name</label>
+  <input id="fullName" name="fullName" autocomplete="name" placeholder="Full name">
+  <div id="fullNameErr" class="err"></div>
+
+  <label for="email">Email address</label>
+  <input id="email" name="email" type="email" placeholder="Email address">
+  <div id="emailErr" class="err"></div>
+
+  <h2>Current address</h2>
+  <label for="currentAddress">Address line</label>
+  <input id="currentAddress" name="currentAddress" placeholder="Current address">
+  <label for="currentCity">City</label>
+  <input id="currentCity" name="currentCity" placeholder="City">
+
+  <h2>Permanent address</h2>
+  <label for="permanentAddress">Address line</label>
+  <input id="permanentAddress" name="permanentAddress" placeholder="Permanent address">
+  <label for="permanentCity">City</label>
+  <input id="permanentCity" name="permanentCity" placeholder="City">
+
+  <label for="postalPin">PIN code</label>
+  <input id="postalPin" name="postalPin" inputmode="numeric" maxlength="6" placeholder="PIN code">
+
+  <label for="country">Country</label>
+  <select id="country" name="country">
+    <option value="">Select country</option>
+    <option value="India">India</option>
+    <option value="United States">United States</option>
+  </select>
+  <div id="countryErr" class="err"></div>
+
+  <label for="state">State</label>
+  <select id="state" name="state" disabled>
+    <option value="">Select state</option>
+  </select>
+  <label for="citySearch">City (searchable dropdown)</label>
+  <input id="citySearch" placeholder="Search city" autocomplete="off">
+  <div id="cityOptions" class="option-list" role="listbox">
+    <div class="option" role="option">Mumbai</div>
+    <div class="option" role="option">Pune</div>
+    <div class="option" role="option">Panaji</div>
+  </div>
+  <input type="hidden" id="city" name="city">
+  <div id="cityChosen" class="muted"></div>
+  <div id="dependentField" class="hidden">
+    <label for="otherState">If other, please specify state</label>
+    <input id="otherState" name="otherState" placeholder="Other state">
+  </div>
+
+  <h2>Account security</h2>
+  <label for="loginPin">Login PIN</label>
+  <input id="loginPin" name="loginPin" type="password" inputmode="numeric" maxlength="6" placeholder="Login PIN">
+  <label for="otp">OTP</label>
+  <input id="otp" name="otp" inputmode="numeric" maxlength="6" placeholder="OTP">
+  <label for="dateOfBirth">Date of birth</label>
+  <input id="dateOfBirth" name="dateOfBirth" type="date">
+  <label for="gender">Gender</label>
+  <div role="radiogroup">
+    <label><input type="radio" name="gender" value="Female"> Female</label>
+    <label><input type="radio" name="gender" value="Male"> Male</label>
+    <label><input type="radio" name="gender" value="Other"> Other</label>
+  </div>
+</section>
+
+<!-- PAGE 2: Work experience -->
+<section id="page2">
+  <h2>Work experience</h2>
+  <label for="workExperience">Work experience (max 300 words)</label>
+  <textarea id="workExperience" name="workExperience" rows="8" placeholder="Work experience (max 300 words)"></textarea>
+  <div id="workErr" class="err"></div>
+
+  <label for="aboutYou">About you (max 300 characters)</label>
+  <input id="aboutYou" name="aboutYou" maxlength="300" placeholder="About you (max 300 characters)">
+  <div id="aboutErr" class="err"></div>
+
+  <label for="experienceDate">Start date</label>
+  <input id="experienceDate" name="experienceDate" type="date">
+
+  <label for="education">Highest education</label>
+  <select id="education" name="education">
+    <option value="">Select education</option>
+    <option value="Bachelors">Bachelor's degree</option>
+    <option value="Masters">Master's degree</option>
+    <option value="Diploma">Diploma</option>
+  </select>
+
+  <h2>Nested scrolling list</h2>
+  <div class="nested" id="nestedList" tabindex="0">
+    <p>Synthetic responsibility 1</p><p>Synthetic responsibility 2</p><p>Synthetic responsibility 3</p>
+    <p>Synthetic responsibility 4</p><p>Synthetic responsibility 5</p><p>Synthetic responsibility 6</p>
+    <p>Synthetic responsibility 7</p><p>Synthetic responsibility 8</p><p>Synthetic responsibility 9</p>
+    <p>Synthetic responsibility 10</p>
+  </div>
+</section>
+
+<!-- PAGE 3: Documents and consent -->
+<section id="page3">
+  <h2>Documents</h2>
+  <label for="passportNumber">Passport number</label>
+  <input id="passportNumber" name="passportNumber" placeholder="Passport number">
+  <label for="resumeLink">Portfolio link</label>
+  <input id="resumeLink" name="resumeLink" placeholder="Portfolio link">
+  <label><input type="checkbox" id="consent" name="consent"> I agree to the terms and conditions and privacy policy</label>
+  <label><input type="checkbox" id="relocate" name="relocate"> I am willing to relocate</label>
+  <div id="consentErr" class="err"></div>
+  <p class="muted" id="submitStatus"></p>
+</section>
+
+<footer>
+  <button type="button" id="prevBtn">Previous</button>
+  <button type="button" id="nextBtn">Next</button>
+  <button type="button" id="submitBtn">Submit application</button>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+  window.__submitted = false;
+  var page = 1;
+  var pages = { 1: 'page1', 2: 'page2', 3: 'page3' };
+  var states = { India: ['Maharashtra', 'Goa', 'Karnataka'], 'United States': ['Texas', 'California'] };
+  var cityByState = {
+    Maharashtra: ['Mumbai', 'Pune', 'Nagpur'],
+    Goa: ['Panaji', 'Margao'],
+    Karnataka: ['Bengaluru', 'Mysuru'],
+    Texas: ['Austin', 'Dallas'],
+    California: ['San Diego', 'San Jose']
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function showPage(n) {
+    page = n;
+    for (var k in pages) { $(pages[k]).classList.toggle('active', Number(k) === n); }
+    $('pageLabel').textContent = 'Page ' + n + ' of 3';
+  }
+  $('nextBtn').addEventListener('click', function () {
+    if (page === 1 && !validatePage1()) return;
+    if (page === 2 && !validatePage2()) return;
+    if (page < 3) showPage(page + 1);
+  });
+  $('prevBtn').addEventListener('click', function () { if (page > 1) showPage(page - 1); });
+
+  $('country').addEventListener('change', function () {
+    var select = $('state');
+    var list = states[this.value] || [];
+    select.innerHTML = '<option value="">Select state</option>';
+    list.forEach(function (s) {
+      var o = document.createElement('option'); o.value = s; o.textContent = s; select.appendChild(o);
+    });
+    select.disabled = list.length === 0;
+    $('dependentField').classList.toggle('hidden', this.value !== 'United States');
+  });
+
+  function updateCityOptions() {
+    var state = $('state').value;
+    var query = ($('citySearch').value || '').toLowerCase();
+    var list = cityByState[state] || [];
+    var container = $('cityOptions');
+    container.innerHTML = '';
+    list.filter(function (c) { return c.toLowerCase().indexOf(query) >= 0; }).forEach(function (c) {
+      var d = document.createElement('div');
+      d.className = 'option' + ($('city').value === c ? ' selected' : '');
+      d.setAttribute('role', 'option');
+      d.textContent = c;
+      d.addEventListener('click', function () {
+        $('city').value = c;
+        $('citySearch').value = c;
+        $('cityChosen').textContent = 'Selected city: ' + c;
+        container.classList.remove('open');
+        updateCityOptions();
+      });
+      container.appendChild(d);
+    });
+  }
+  $('state').addEventListener('change', function () {
+    $('city').value = ''; $('citySearch').value = ''; $('cityChosen').textContent = '';
+    updateCityOptions();
+  });
+  $('citySearch').addEventListener('focus', function () { $('cityOptions').classList.add('open'); });
+  $('citySearch').addEventListener('input', function () { $('cityOptions').classList.add('open'); updateCityOptions(); });
+
+  function wordCount(text) {
+    return (text.trim().match(/\S+/g) || []).length;
+  }
+  function validatePage1() {
+    var ok = true;
+    $('fullNameErr').textContent = '';
+    $('emailErr').textContent = '';
+    $('countryErr').textContent = '';
+    if (!$('fullName').value.trim()) { $('fullNameErr').textContent = 'Full name is required.'; ok = false; }
+    if (!/^\S+@\S+\.\S+$/.test($('email').value.trim())) { $('emailErr').textContent = 'Enter a valid email address.'; ok = false; }
+    if (!$('country').value) { $('countryErr').textContent = 'Please select a country.'; ok = false; }
+    return ok;
+  }
+  function validatePage2() {
+    var ok = true;
+    $('workErr').textContent = '';
+    $('aboutErr').textContent = '';
+    if (wordCount($('workExperience').value) > 300) {
+      $('workErr').textContent = 'Maximum 300 words allowed.';
+      ok = false;
+    }
+    if ($('aboutYou').value.length > 300) {
+      $('aboutErr').textContent = 'Maximum 300 characters allowed.';
+      ok = false;
+    }
+    return ok;
+  }
+  // Delayed validation: the message appears after the page has had time to "save".
+  var workTimer = null;
+  $('workExperience').addEventListener('input', function () {
+    if (workTimer) clearTimeout(workTimer);
+    var self = this;
+    workTimer = setTimeout(function () {
+      $('workErr').textContent = wordCount(self.value) > 300 ? 'Maximum 300 words allowed.' : '';
+    }, 450);
+  });
+  $('aboutYou').addEventListener('input', function () {
+    $('aboutErr').textContent = this.value.length > 300 ? 'Maximum 300 characters allowed.' : '';
+  });
+
+  // Final submission is intentionally blocked in the fixture: it never sends or navigates.
+  $('submitBtn').addEventListener('click', function (e) {
+    e.preventDefault();
+    validatePage1(); validatePage2();
+    if (!$('consent').checked) { $('consentErr').textContent = 'Please accept the terms.'; return; }
+    window.__submitted = true;
+    $('submitStatus').textContent = 'SUBMIT BLOCKED IN FIXTURE — nothing was sent.';
+  });
+  window.__formFixture = {
+    page: function () { return page; },
+    submitted: function () { return window.__submitted === true; },
+    fields: function () { return document.querySelectorAll('input,textarea,select').length; }
+  };
+})();
+</script>
+</body>
+</html>

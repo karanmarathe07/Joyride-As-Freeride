@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-only test fixtures. Neither is exported and neither sends any data. -->
+        <activity
+            android:name=".debugfixture.WebFormFixtureActivity"
+            android:exported="false"
+            android:label="FreeRide Web Form Fixture" />
+        <activity
+            android:name=".debugfixture.NativeFormFixtureActivity"
+            android:exported="false"
+            android:label="FreeRide Native Form Fixture" />
+    </application>
+</manifest>

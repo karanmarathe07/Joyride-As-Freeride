@@ -140,6 +140,87 @@ class UiTreeBuilderTest {
         assertEquals("E1", result.focusedElementId)
     }
 
+    @Test fun fieldMetadataIsCapturedAndUnknownValuesKeepDefaults() {
+        val field = RawNode(
+            sourceId = 4, className = "android.widget.EditText", packageName = "com.example",
+            hint = "City *", resourceId = "com.example:id/et_city", text = "Pune",
+            bounds = IntRect(0, 100, 400, 160), editable = true,
+            labeledByResource = "com.example:id/tv_city", inputType = 1, maxLength = 40,
+            errorText = "Enter a valid city", invalid = true, showingHint = false,
+        )
+        val result = build(listOf(field))
+        val e = result.elements.single()
+        assertEquals("com.example:id/tv_city", e.labeledBy)
+        assertEquals(1, e.inputType)
+        assertEquals(40, e.maxLength)
+        assertEquals("Enter a valid city", e.errorText)
+        assertTrue(e.invalid)
+        assertTrue(e.required)
+        assertEquals(4, e.valueLength)
+        assertFalse(e.valueTruncated)
+        assertTrue(e.valueKnown)
+        val json = e.toJson()
+        assertTrue(json.getBoolean("invalid"))
+        assertEquals("Enter a valid city", json.getString("error"))
+        assertEquals(40, json.getInt("maxLength"))
+        assertTrue(json.getBoolean("required"))
+        // Unknown metadata keeps safe defaults.
+        val plain = build(listOf(button())).elements.single()
+        assertEquals(-1, plain.maxLength)
+        assertFalse(plain.invalid)
+        assertEquals("", plain.errorText)
+        assertEquals("", plain.labeledBy)
+        assertFalse(plain.toJson().has("invalid"))
+        assertFalse(plain.toJson().has("maxLength"))
+    }
+
+    @Test fun labelNodeKeepsExplicitLabelForRelationship() {
+        val label = RawNode(
+            sourceId = 1, className = "android.widget.TextView", text = "City",
+            resourceId = "com.example:id/tv_city", labelForResource = "com.example:id/et_city",
+            bounds = IntRect(0, 40, 200, 70),
+        )
+        val result = build(listOf(label))
+        assertEquals("com.example:id/et_city", result.elements.single().labelFor)
+    }
+
+    @Test fun longValuesStayTruncatedInSnapshotsButKeepFullLength() {
+        val long = "a".repeat(300) + "DIFFERENT-ENDING"
+        val field = RawNode(
+            sourceId = 1, className = "android.widget.EditText", packageName = "com.example",
+            text = long, bounds = IntRect(0, 0, 400, 60), editable = true,
+        )
+        val e = build(listOf(field)).elements.single()
+        assertEquals(300, e.text.length)
+        assertEquals(long.length, e.valueLength)
+        assertTrue(e.valueTruncated)
+        assertFalse(e.valueKnown)
+        val json = e.toJson()
+        assertEquals(120, json.getString("value").length)
+        assertTrue(json.getBoolean("valueTruncated"))
+        assertFalse(json.toString().contains("DIFFERENT-ENDING"))
+        val prompt = ScreenSnapshot(
+            version = 1, packageName = "com.example", screenWidth = 1000, screenHeight = 2000, elements = listOf(e),
+        ).promptText()
+        assertFalse(prompt.contains("DIFFERENT-ENDING"))
+        assertTrue(prompt.contains("valueTruncated"))
+    }
+
+    @Test fun pinFamilyFieldsAreRedactedInSnapshots() {
+        val pin = RawNode(
+            sourceId = 1, className = "android.widget.EditText", packageName = "com.example",
+            hint = "PIN code", resourceId = "com.example:id/et_pin", text = "411001",
+            bounds = IntRect(0, 0, 400, 60), editable = true,
+        )
+        val e = build(listOf(pin)).elements.single()
+        assertTrue(e.sensitive)
+        assertTrue(e.pinFamily)
+        assertEquals("", e.text)
+        assertEquals("", e.value)
+        assertEquals(0, e.valueLength)
+        assertFalse(e.toJson().toString().contains("411001"))
+    }
+
     @Test fun signatureIsDeterministicAndSensitiveToContent() {
         val first = build(listOf(button(text = "One")))
         val second = build(listOf(button(text = "One")))

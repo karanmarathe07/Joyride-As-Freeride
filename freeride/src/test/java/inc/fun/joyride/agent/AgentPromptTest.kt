@@ -53,6 +53,13 @@ class AgentPromptTest {
         )
         assertEquals("draw", describeAgentAction(JSONObject("""{"type":"draw"}""")))
         assertEquals("mystery", describeAgentAction(JSONObject("""{"type":"mystery"}""")))
+        // Raw typed content must never appear in REST action histories.
+        val typed = describeAgentAction(JSONObject("""{"type":"type","text":"4111111111111111"}"""))
+        assertEquals("type(16 chars)", typed)
+        assertTrue(!typed.contains("4111111111111111"))
+        val filled = describeAgentAction(JSONObject("""{"type":"fill_field","field_id":"F2","value":"my secret value"}"""))
+        assertTrue(filled.contains("F2"))
+        assertTrue(!filled.contains("my secret value"))
     }
 
     @Test fun appPromptListTruncatesOnlyForDisplay() {
@@ -80,6 +87,11 @@ class AgentPromptTest {
         assertTrue(live.contains("ONLY by calling the provided tools"))
         assertTrue(live.contains("finish_task"))
         assertTrue(live.contains("Never type passwords"))
+        assertTrue(live.contains("inspect_form"))
+        assertTrue(live.contains("fill_field"))
+        assertTrue(rest.contains("fill_field"))
+        assertTrue(rest.contains("Stop before final submission"))
+        assertTrue(live.contains("ends at review"))
 
         val liveAnswerOnly = liveSystemPrompt(answerOnly = true, launchable = emptyList())
         assertTrue(liveAnswerOnly.contains("Answer-only mode is ON"))

@@ -88,6 +88,23 @@ data class UiElement(
     val actions: List<Int> = emptyList(),
     val depth: Int = 0,
     val scrollableAncestorId: String? = null,
+    // Optional accessibility metadata. Unknown values keep their defaults.
+    /** For a text label node: resource id of the control this label explicitly belongs to. */
+    val labelFor: String = "",
+    /** For a field node: resource id of its explicit label (labeledBy). */
+    val labeledBy: String = "",
+    val inputType: Int = 0,
+    val maxLength: Int = -1,
+    val errorText: String = "",
+    val invalid: Boolean = false,
+    val showingHint: Boolean = false,
+    val required: Boolean = false,
+    val selectedText: String = "",
+    /** Full length of the editable value, even when the preview is truncated. */
+    val valueLength: Int = 0,
+    val valueTruncated: Boolean = false,
+    /** PIN-family label detected at capture time; the value is redacted. */
+    val pinFamily: Boolean = false,
 ) {
     /** Human readable primary label; never contains password field contents. */
     val label: String
@@ -101,8 +118,11 @@ data class UiElement(
             else -> ""
         }
 
-    /** Current editable value; sensitive values are never stored here. */
+    /** Current editable value preview; sensitive values are never stored here. */
     val value: String get() = if (editable && !sensitive) text else ""
+
+    /** True when the snapshot knows the complete editable value (not truncated, not redacted). */
+    val valueKnown: Boolean get() = editable && !sensitive && !valueTruncated
 
     val interactive: Boolean get() = clickable || longClickable || editable || scrollable
     val resourceShort: String
@@ -123,12 +143,22 @@ data class UiElement(
         val o = JSONObject().put("id", id).put("role", role)
         if (label.isNotBlank()) o.put("label", label.take(160))
         if (!editable && text.isNotBlank() && text != label) o.put("text", text.take(160))
-        if (editable && !sensitive && text.isNotBlank()) o.put("value", text.take(120))
+        if (editable && !sensitive && text.isNotBlank()) {
+            o.put("value", text.take(120))
+            if (valueTruncated || text.length > 120) o.put("valueTruncated", true)
+        }
+        if (editable && !sensitive && text.isEmpty() && valueLength == 0) o.put("empty", true)
         if (description.isNotBlank() && !editable) o.put("description", description.take(160))
         if (hint.isNotBlank()) o.put("hint", hint.take(120))
         if (stateDescription.isNotBlank()) o.put("state", stateDescription.take(120))
         if (resourceShort.isNotBlank()) o.put("resId", resourceShort.take(80))
         if (sensitive) o.put("sensitive", true)
+        if (invalid) o.put("invalid", true)
+        if (errorText.isNotBlank()) o.put("error", errorText.take(80))
+        if (maxLength > 0) o.put("maxLength", maxLength)
+        if (required) o.put("required", true)
+        if (showingHint) o.put("showingHint", true)
+        if (selectedText.isNotBlank()) o.put("selectedOption", selectedText.take(60))
         if (clickable) o.put("clickable", true)
         if (longClickable) o.put("longClickable", true)
         if (editable) o.put("editable", true)
@@ -156,6 +186,9 @@ data class UiElement(
         append(if (focused) '1' else '0').append(if (checked) '1' else '0')
         append(if (selected) '1' else '0').append(if (enabled) '1' else '0')
         append(if (scrollable) '1' else '0').append(if (sensitive) '1' else '0')
+        append(if (invalid) '1' else '0').append('|').append(errorText.take(60)).append('|')
+        append(maxLength).append('|').append(if (required) '1' else '0')
+        append('|').append(selectedText.take(40))
     }
 }
 
@@ -257,8 +290,16 @@ data class ScreenSnapshot(
             if (e.editable) sb.append(" [editable")
             else sb.append(if (e.interactive) " [" else "")
             val flags = ArrayList<String>(3)
-            if (e.editable && !e.sensitive && e.text.isNotBlank()) flags += "value=\"" + e.text.take(60) + "\""
+            if (e.editable && !e.sensitive && e.text.isNotBlank()) {
+                flags += "value=\"" + e.text.take(60) + "\""
+                if (e.valueTruncated || e.text.length > 60) flags += "valueTruncated"
+            }
+            if (e.editable && !e.sensitive && e.text.isEmpty() && e.valueLength == 0) flags += "empty"
             if (e.sensitive) flags += "sensitive/redacted"
+            if (e.invalid) flags += "invalid"
+            if (e.errorText.isNotBlank()) flags += "error=\"" + e.errorText.take(40) + "\""
+            if (e.maxLength > 0) flags += "maxLength=" + e.maxLength
+            if (e.required) flags += "required"
             if (e.hint.isNotBlank() && e.hint != e.label) flags += "hint=\"" + e.hint.take(40) + "\""
             if (e.resourceShort.isNotBlank()) flags += "res=" + e.resourceShort.take(40)
             if (e.checked) flags += "checked"

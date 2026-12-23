@@ -8,7 +8,7 @@ object ToolCatalog {
     const val MODEL_DEFAULT = "gemini-3.1-flash-live-preview"
 
     val toolNames: List<String> = listOf(
-        "read_screen", "tap_element", "long_press_element", "tap_at", "type_text", "press_key",
+        "read_screen", "inspect_form", "fill_field", "tap_element", "long_press_element", "tap_at", "type_text", "press_key",
         "scroll", "swipe", "open_app", "wait", "show_guidance", "annotate_element", "draw_shape",
         "draw_diagram", "style_drawing", "transform_drawing", "remove_drawing", "clear_drawings",
         "keep_drawing", "set_plan", "finish_task",
@@ -17,6 +17,8 @@ object ToolCatalog {
     fun functionDeclarations(): JSONArray {
         val arr = JSONArray()
         arr.put(readScreen())
+        arr.put(inspectForm())
+        arr.put(fillField())
         arr.put(elementTap("tap_element", "Tap a visible element by its element id from the latest screen observation. Uses the accessibility click action or a fallback gesture at the element center.", false))
         arr.put(elementTap("long_press_element", "Long-press a visible element by its element id from the latest screen observation.", true))
         arr.put(coordinateTap())
@@ -76,6 +78,36 @@ object ToolCatalog {
             "read_screen",
             "Capture the current screen and return a fresh screenVersion, structured accessibility elements with ids, app/package, keyboard/dialog state, focused element and optional OCR lines. Call before acting on a new user request and whenever you need fresh ids or OCR.",
             schema(props),
+        )
+    }
+
+    private fun inspectForm(): JSONObject {
+        val props = obj(
+            "include_values" to bool("Include the full existing value of non-sensitive, non-truncated fields. Default false; enable only when the user authorized reading the current answer."),
+            "include_ocr" to bool("Run on-device OCR when the accessibility tree is sparse."),
+        )
+        return fn(
+            "inspect_form",
+            "Read-only. List visible form fields with current field ids, labels, sections, kinds, value length, limits, validation errors and statuses. Call before fill_field. Never submits the form and never echoes hidden values.",
+            schema(props),
+        )
+    }
+
+    private fun fillField(): JSONObject {
+        val props = obj(
+            "field_id" to str("Current field id from the latest inspect_form result, for example F2."),
+            "form_version" to int("The formVersion returned by the latest inspect_form result. Stale versions are rejected."),
+            "value" to str("Approved text to write (max 4000 characters). Never include passwords, PINs, OTPs or card details."),
+            "value_ref" to str("Reference to a value the user already approved in this session. Use instead of value."),
+            "max_words" to int("Optional word limit. Checked locally before writing; the text is never truncated.", 1, 4000),
+            "max_chars" to int("Optional character limit. Checked locally before writing; the text is never truncated.", 1, 4000),
+            "limit_mode" to str("Limit rule: at_most (default) or exactly.", listOf("at_most", "exactly")),
+            "replace" to bool("Replace the existing field content. Default true; leave existing user entries intact unless replacement was requested."),
+        )
+        return fn(
+            "fill_field",
+            "Fill ONE current form field and verify its resulting value. If the field is not visible, the executor scrolls to locate it with a bounded loop guard. Dropdowns, searchable pickers, option menus, radio/checkbox groups and date pickers are opened, matched against visible options and verified automatically; ambiguous or missing options are reported, never guessed. Checkbox, radio and switch controls change only when the target state differs; consent and legal controls are refused. Never submits the form: a request to fill ends at review.",
+            schema(props, listOf("field_id", "form_version")),
         )
     }
 

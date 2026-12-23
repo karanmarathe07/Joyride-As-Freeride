@@ -133,7 +133,7 @@ class ScreenRuntime(
         version = nextVersion
         sequence = nextSeq
         val frame = capture.latest()
-        val wantOcr = includeOcr == true || (includeOcr == null && OcrNormalizer.isSparse(base.snapshot))
+        val wantOcr = includeOcr == true || (includeOcr == null && OcrFormAssist.needsOcrForForm(base.snapshot))
         var ocrAttempted = false
         var lines = base.snapshot.ocrLines
         var blocks = base.snapshot.ocrBlocks
@@ -150,6 +150,12 @@ class ScreenRuntime(
                 ocrCacheBlocks = normalized.blocks
                 lines = normalized.lines
                 blocks = normalized.blocks
+            }
+            // Never let OCR text from a sensitive region enter the snapshot or the model prompt.
+            if (base.snapshot.screenWidth > 0 && base.snapshot.screenHeight > 0) {
+                val sanitized = PrivacyMasker.sanitizeOcr(base.snapshot, lines, blocks)
+                lines = sanitized.first
+                blocks = sanitized.second
             }
         }
         val snapshot = base.snapshot.copy(

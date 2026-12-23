@@ -34,6 +34,8 @@ import inc.`fun`.joyride.agent.engine.AnnotationTracker
 import inc.`fun`.joyride.agent.engine.DeviceController
 import inc.`fun`.joyride.agent.engine.GuidanceAction
 import inc.`fun`.joyride.agent.engine.InterruptionState
+import inc.`fun`.joyride.agent.engine.PrivacyMaskPlan
+import inc.`fun`.joyride.agent.engine.PrivacyMasker
 import inc.`fun`.joyride.agent.engine.ScreenRuntime
 import inc.`fun`.joyride.agent.engine.ScreenSnapshot
 import inc.`fun`.joyride.agent.engine.SessionEnv
@@ -258,9 +260,24 @@ class AgentForeground : Service() {
             val projectionManager = getSystemService(MediaProjectionManager::class.java)!!
             val projection = projectionManager.getMediaProjection(Activity.RESULT_OK, projectionData)
                 ?: throw IllegalStateException("No screen capture")
+            var runtimeRef: ScreenRuntime? = null
+            fun privacyPlan(): PrivacyMaskPlan? {
+                val snap = runtimeRef?.current()?.snapshot ?: return null
+                return PrivacyMasker.plan(snap)
+            }
             val cap = ScreenCapture(
                 applicationContext, projection, island::mask,
-                extraOverlayMasks = { controls?.drawingMaskRects().orEmpty() },
+                extraOverlayMasks = {
+                    val drawing = controls?.drawingMaskRects().orEmpty()
+                    val plan = privacyPlan()
+                    if (plan == null || plan.withholdFrame) drawing
+                    else drawing + plan.screenRects.map { r -> Rect(r.left, r.top, r.right, r.bottom) }
+                },
+                privacyWithhold = { fw, fh ->
+                    val snap = runtimeRef?.current()?.snapshot
+                    // No snapshot yet means the screen content is unknown: withhold until observed.
+                    snap == null || PrivacyMasker.mustWithhold(PrivacyMasker.plan(snap), snap, fw, fh)
+                },
             ) {
                 main.post { end("Screen sharing stopped") }
             }
@@ -275,6 +292,7 @@ class AgentForeground : Service() {
                 scope = scope,
                 screenBounds = { device.screenBounds() },
             )
+            runtimeRef = screenRuntime
             runtime = screenRuntime
             scope.launch {
                 screenRuntime.state.collect { st ->

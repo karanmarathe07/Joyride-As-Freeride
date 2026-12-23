@@ -7,6 +7,7 @@ import inc.`fun`.joyride.agent.engine.ActionParser
 import inc.`fun`.joyride.agent.engine.AgentPhase
 import inc.`fun`.joyride.agent.engine.AgentUi
 import inc.`fun`.joyride.agent.engine.ParseResult
+import inc.`fun`.joyride.agent.engine.PrivacyMasker
 import inc.`fun`.joyride.agent.engine.SessionEnv
 import inc.`fun`.joyride.wake.LocalStopDetected
 import inc.`fun`.joyride.wake.RestStopListener
@@ -113,15 +114,15 @@ internal class AgentEngine(private val env: SessionEnv) {
             }
             turns++
 
-            // Wait briefly for any frame, then capture a fresh structured snapshot of the screen.
+            // Trigger one observation so the local privacy gate knows the screen before any
+            // frame is released by ScreenCapture.
+            runCatching { env.runtime.capture(includeOcr = null, reason = "rest_ready") }
+            // Wait briefly for a safe frame, but keep going text-only when a frame is withheld
+            // because sensitive regions cannot be masked safely.
             var waited = 0
-            while (env.capture.latest() == null && waited < 30) {
+            while (env.capture.latest() == null && waited < 10) {
                 delay(100)
                 waited++
-            }
-            if (env.capture.latest() == null) {
-                ui.fail("Screen capture is not ready. Try again.")
-                return
             }
             ui.phase(if (turns == 1) "Looking at the screen…" else "Thinking… step $turns")
             emit(
@@ -132,7 +133,12 @@ internal class AgentEngine(private val env: SessionEnv) {
             val state = env.runtime.capture(includeOcr = null, reason = "rest_prompt")
             val snapshot = state.snapshot
             env.memory.noteApp(snapshot.packageName, snapshot.appLabel)
-            val frame = env.capture.latest() ?: state.frame
+            val rawFrame = env.capture.latest() ?: state.frame
+            // Defense in depth: never attach a frame whose sensitive regions could not be masked
+            // safely or whose orientation/scaling does not match the snapshot.
+            val frame = rawFrame?.takeUnless {
+                PrivacyMasker.mustWithhold(PrivacyMasker.plan(snapshot), snapshot, it.width, it.height)
+            }
             val useImage = frame != null && provider.id != "groq"
             val messages = buildMessages(task, answerOnly, provider, state.snapshot.promptText(32, state.profileHints), frame.takeIf { useImage })
 

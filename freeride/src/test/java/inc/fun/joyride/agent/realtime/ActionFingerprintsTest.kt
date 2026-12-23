@@ -44,5 +44,13 @@ class ActionFingerprintsTest {
         assertNull(ActionFingerprints.of(TapAction(x = 100.0, y = 200.0), snapshot))
         assertNull(ActionFingerprints.of(TapAction(elementId = "E99", screenVersion = 3), snapshot))
         assertNull(ActionFingerprints.of(ScrollAction("left"), snapshot))
+        // Form actions are executed only by the shared executor under the tool mutex.
+        assertNull(ActionFingerprints.of(inc.`fun`.joyride.agent.engine.InspectFormAction(), snapshot))
+        assertNull(
+            ActionFingerprints.of(
+                inc.`fun`.joyride.agent.engine.FillFieldAction("F1", 3, value = "Pune"),
+                snapshot,
+            ),
+        )
     }
 }

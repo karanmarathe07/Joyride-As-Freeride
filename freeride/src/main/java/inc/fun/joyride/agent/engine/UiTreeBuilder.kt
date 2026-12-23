@@ -27,6 +27,14 @@ data class RawNode(
     val visible: Boolean = true,
     val password: Boolean = false,
     val actions: List<Int> = emptyList(),
+    val labelForResource: String = "",
+    val labeledByResource: String = "",
+    val inputType: Int = 0,
+    val maxLength: Int = -1,
+    val errorText: String = "",
+    val invalid: Boolean = false,
+    val showingHint: Boolean = false,
+    val selectedText: String = "",
     val children: List<RawNode> = emptyList(),
 )
 
@@ -48,18 +56,16 @@ object UiTreeBuilder {
     private const val MAX_SOURCE_VISITS = 900
 
     private val whitespace = Regex("\\s+")
-    private val sensitiveWords = Regex(
-        "password|passcode|pass\\s*code|\\bpin\\b|pincode|\\bcvv\\b|\\bcvc\\b|card\\s*number|" +
-            "credit\\s*card|debit\\s*card|\\botp\\b|one[-\\s]?time|verification\\s*code|secret|" +
-            "seed\\s*phrase|recovery\\s*phrase|\\bssn\\b|social\\s*security|aadhaar|aadhar|\\biban\\b",
-        RegexOption.IGNORE_CASE,
-    )
 
     /** Conservative check used both for redaction and for blocking automatic typing. */
-    fun isSensitiveField(raw: RawNode): Boolean =
-        raw.password || raw.className.contains("Password", ignoreCase = true) ||
-            sensitiveWords.containsMatchIn(raw.hint) || sensitiveWords.containsMatchIn(raw.description) ||
-            sensitiveWords.containsMatchIn(raw.resourceId)
+    fun isSensitiveField(raw: RawNode): Boolean = SensitiveClassifier.classifyNode(
+        label = raw.text,
+        hint = raw.hint,
+        resourceId = raw.resourceId,
+        description = raw.description,
+        password = raw.password || raw.className.contains("Password", ignoreCase = true),
+        inputType = raw.inputType,
+    ).sensitive
 
     fun clean(value: String): String = value.replace(whitespace, " ").trim()
 
@@ -154,6 +160,9 @@ object UiTreeBuilder {
             if (!raw.visible) return
             val bounds = boundsFor(raw)
             val sensitive = isSensitiveField(raw)
+            val pinFamily = SensitiveClassifier.pinCandidate(
+                SensitiveClassifier.haystack(raw.text, raw.hint, raw.resourceId, raw.description),
+            ) != PinKind.NONE
             val interactive = raw.clickable || raw.longClickable || raw.editable || raw.scrollable
             val ownText = if (sensitive) "" else clean(raw.text)
             val ownDesc = clean(raw.description)
@@ -169,6 +178,8 @@ object UiTreeBuilder {
                     ownDesc.isBlank() && childLabel.isNotBlank() -> childLabel
                     else -> ""
                 }
+                val required = SensitiveClassifier.hasRequiredMarker("$ownHint $ownDesc $ownText") ||
+                    SensitiveClassifier.hasRequiredMarker(raw.resourceId)
                 val dedup = listOf(
                     role, labelText, ownDesc, ownHint, raw.resourceId.ifBlank { raw.resourceShort() },
                     bounds.left.toString(), bounds.top.toString(), bounds.right.toString(),
@@ -203,6 +214,17 @@ object UiTreeBuilder {
                         actions = raw.actions,
                         depth = depth,
                         scrollableAncestorId = scrollAncestorId,
+                        inputType = raw.inputType,
+                        maxLength = raw.maxLength,
+                        errorText = clean(raw.errorText).take(200),
+                        invalid = raw.invalid,
+                        showingHint = raw.showingHint,
+                        required = required,
+                        labeledBy = raw.labeledByResource,
+                        selectedText = clean(raw.selectedText).take(80),
+                        valueLength = if (sensitive) 0 else clean(raw.text).length,
+                        valueTruncated = !sensitive && clean(raw.text).length > 300,
+                        pinFamily = pinFamily,
                     )
                     addCandidate(element, raw.sourceId)
                     val childScroll = if (raw.scrollable) tempId else scrollAncestorId
@@ -245,6 +267,10 @@ object UiTreeBuilder {
                             actions = raw.actions,
                             depth = depth,
                             scrollableAncestorId = scrollAncestorId,
+                            labelFor = raw.labelForResource,
+                            errorText = clean(raw.errorText).take(200),
+                            invalid = raw.invalid,
+                            maxLength = raw.maxLength,
                         )
                         addCandidate(element, raw.sourceId)
                     }

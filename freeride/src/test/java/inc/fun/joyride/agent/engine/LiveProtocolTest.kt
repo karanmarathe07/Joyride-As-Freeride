@@ -14,7 +14,7 @@ class LiveProtocolTest {
         assertEquals(1, modalities.length())
         assertEquals("AUDIO", modalities.getString(0))
         val tools = setup.getJSONArray("tools")
-        assertEquals(21, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
+        assertEquals(23, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
         assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
         assertTrue(setup.has("contextWindowCompression"))
@@ -133,7 +133,7 @@ class LiveProtocolTest {
 
     @Test fun toolCatalogDeclaresAllToolsWithRequiredParams() {
         assertEquals("gemini-3.1-flash-live-preview", ToolCatalog.MODEL_DEFAULT)
-        assertEquals(21, ToolCatalog.toolNames.size)
+        assertEquals(23, ToolCatalog.toolNames.size)
         val declarations = ToolCatalog.functionDeclarations()
         assertEquals(ToolCatalog.toolNames.size, declarations.length())
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
@@ -157,6 +157,8 @@ class LiveProtocolTest {
         assertEquals(listOf("element_id", "screen_version"), required("long_press_element"))
         assertEquals(listOf("x", "y"), required("tap_at"))
         assertEquals(listOf("text"), required("type_text"))
+        assertEquals(emptyList<String>(), required("inspect_form"))
+        assertEquals(listOf("field_id", "form_version"), required("fill_field"))
         assertEquals(listOf("key"), required("press_key"))
         assertEquals(listOf("direction"), required("scroll"))
         assertEquals(listOf("from_x", "from_y", "to_x", "to_y"), required("swipe"))

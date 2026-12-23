@@ -20,6 +20,7 @@ import inc.`fun`.joyride.agent.engine.LiveFunctionCall
 import inc.`fun`.joyride.agent.engine.LiveFunctionResponse
 import inc.`fun`.joyride.agent.engine.LiveProtocol
 import inc.`fun`.joyride.agent.engine.ParseResult
+import inc.`fun`.joyride.agent.engine.PrivacyMasker
 import inc.`fun`.joyride.agent.engine.SessionEnv
 import inc.`fun`.joyride.wake.StopStream
 import inc.`fun`.joyride.wake.WakeNames
@@ -778,6 +779,11 @@ internal class GeminiLiveEngine(
         fun maybeSend(kick: Boolean = false): Boolean {
             val frame = env.capture.latest() ?: return false
             if (frame.sequence == lastSeq) return false
+            // Withhold any frame that still contains an unmaskable sensitive region or a
+            // mismatched orientation, even if it reached the cache before the snapshot updated.
+            env.runtime.current()?.snapshot?.let { snap ->
+                if (PrivacyMasker.mustWithhold(PrivacyMasker.plan(snap), snap, frame.width, frame.height)) return false
+            }
             val now = SystemClock.elapsedRealtime()
             val since = now - lastAt
             val sig = frame.signature

@@ -7,13 +7,71 @@ import android.text.InputType
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
+import inc.`fun`.joyride.agent.engine.EditorReading
+import inc.`fun`.joyride.agent.engine.SensitiveClassifier
 import org.json.JSONObject
 
 /** Commit one edit to the focused editor. Never use the clipboard or retry an uncertain edit. */
 internal object SkydiveEditor {
-    fun sensitive(type: Int) = when (type and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) {
-        0x81, 0x91, 0xe1, 0x12 -> true // password, visible password, web password, numeric password
-        else -> false
+    // password, visible password, web password, numeric password
+    fun sensitive(type: Int): Boolean = SensitiveClassifier.isPasswordInputType(type)
+
+    /** Local full reading of one editor node. Never stored in snapshots or sent to the model. */
+    fun readNode(node: AccessibilityNodeInfo): EditorReading {
+        val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        if (!refreshed) return EditorReading(text = null, fieldPresent = false, focused = false)
+        val focused = runCatching { node.isFocused }.getOrDefault(false)
+        val secured = runCatching { node.isPassword || sensitive(node.inputType) }.getOrDefault(true)
+        val showingHint = runCatching {
+            Build.VERSION.SDK_INT >= 26 && node.isShowingHintText
+        }.getOrDefault(false)
+        val error = runCatching { node.error?.toString().orEmpty() }.getOrDefault("")
+        val invalid = runCatching { node.isContentInvalid }.getOrDefault(false)
+        if (secured) {
+            return EditorReading(
+                text = null, secured = true, fieldPresent = true, focused = focused,
+                validationError = error, invalid = invalid,
+            )
+        }
+        val raw = runCatching { node.text?.toString() }.getOrNull()
+        val start = runCatching { node.textSelectionStart }.getOrDefault(-1)
+        val end = runCatching { node.textSelectionEnd }.getOrDefault(-1)
+        // A confirmed empty editor with cursor 0..0 can report null text; anything else with
+        // null text is unreadable and must not be guessed from a snapshot.
+        val text: String? = when {
+            showingHint -> ""
+            raw != null -> raw
+            start == 0 && end == 0 -> ""
+            else -> null
+        }
+        val selectionKnown = text != null && (showingHint || (start >= 0 && end >= start))
+        return EditorReading(
+            text = text,
+            hintOnly = showingHint,
+            selectionStart = if (showingHint) 0 else start,
+            selectionEnd = if (showingHint) 0 else end,
+            selectionKnown = selectionKnown,
+            secured = false,
+            fieldPresent = true,
+            focused = focused,
+            validationError = error,
+            invalid = invalid,
+        )
+    }
+
+    /** Local reading of the focused editor, used by the text postcondition loop. */
+    fun readFocused(ax: SkydiveWindows): EditorReading {
+        val target = runCatching { ax.target() }.getOrNull()
+            ?: return EditorReading(text = null, fieldPresent = false, focused = false)
+        if (target.input != null) {
+            return EditorReading(
+                text = null, imeOnly = true, selectionKnown = false, fieldPresent = true, focused = true,
+            )
+        }
+        val node = runCatching { ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            ?: return EditorReading(text = null, fieldPresent = false, focused = false)
+        if (node.windowId != target.id) return EditorReading(text = null, fieldPresent = false, focused = false)
+        return readNode(node)
     }
 
     // A Tab may advance the form, but must never activate Send, Go, or Done.
@@ -67,6 +125,8 @@ internal object SkydiveEditor {
                 if (existing.isNotEmpty()) return false
             } else if (existing.isEmpty() || start != 0 || end != existing.length) return false
         }
+        // Only for a confirmed empty or hint-only field: abort if the field changed in between.
+        if (text != null && params.optBoolean("replace_empty") && existing.isNotEmpty()) return false
         if (text != null) {
             if (connection != null) {
                 connection.commitText(text, 1, null)

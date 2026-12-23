@@ -33,6 +33,9 @@ object ActionFingerprints {
             else -> null
         }
         is TypeTextAction -> LocalCommandParser.fingerprint(LocalIntentKind.SEARCH_FOR, action.text)
+        // fill_field is never executed by the local fast path, so it has no local fingerprint
+        // space. Mapping it to SEARCH_FOR could wrongly block an unrelated search intent.
+        is inc.`fun`.joyride.agent.engine.FillFieldAction -> null
         is TapAction -> {
             val label = snapshot?.element(action.elementId)?.label.orEmpty()
             if (label.isNotBlank()) LocalCommandParser.fingerprint(LocalIntentKind.TAP_LABEL, label) else null

@@ -45,6 +45,35 @@ data class OpenAppAction(val app: String, val screenVersion: Int? = null) : Agen
 data class WaitAction(val ms: Int, val expect: Expectation? = null) : AgentAction { override fun loopKey() = "wait:$ms"; override fun summary() = "Wait up to $ms ms" }
 data class ReadScreenAction(val includeOcr: Boolean = false) : AgentAction { override fun loopKey() = "read_screen"; override fun summary() = if (includeOcr) "Read screen (with OCR)" else "Read screen" }
 
+/** Read-only form inspection. Never changes the device. */
+data class InspectFormAction(val includeValues: Boolean = false, val includeOcr: Boolean = false) : AgentAction {
+    override fun loopKey() = "inspect_form"
+    override fun summary() = "Inspect form fields"
+}
+
+/** Single-field fill. [elementId] and [resolvedValue] are filled by the executor, never by the wire. */
+data class FillFieldAction(
+    val fieldId: String,
+    val formVersion: Int,
+    val value: String? = null,
+    val valueRef: String? = null,
+    val maxWords: Int? = null,
+    val maxChars: Int? = null,
+    val limitMode: String = "at_most",
+    val replace: Boolean = true,
+    val elementId: String? = null,
+    val resolvedValue: String? = null,
+    /** Set by the executor when an over-limit authorized value was shortened extractively. */
+    val shortened: Boolean = false,
+    val shortenedFromWords: Int? = null,
+) : AgentAction {
+    override fun loopKey(): String = "fill_field:" + fieldId + ":" + (value?.hashCode() ?: valueRef.orEmpty())
+    override fun summary(): String {
+        val length = (resolvedValue ?: value)?.length ?: 0
+        return "Fill field $fieldId ($length chars)"
+    }
+}
+
 data class GuidanceAction(val text: String = "", val points: List<Pair<Double, Double>> = emptyList(), val clear: Boolean = false, val color: String = "cyan", val shape: String = "freehand") : AgentAction {
     override fun loopKey() = "guidance"
     override fun summary() = if (clear) "Clear guidance" else if (text.isNotBlank()) "Show guidance" else "Draw guidance"
@@ -105,6 +134,8 @@ object ActionParser {
         val a = args ?: JSONObject(); val fn = name.trim()
         return try { when (fn) {
             "read_screen" -> ParseResult.Ok(ReadScreenAction(optBool(a, "include_ocr")))
+            "inspect_form" -> ParseResult.Ok(InspectFormAction(optBool(a, "include_values"), optBool(a, "include_ocr")))
+            "fill_field" -> parseFillField(a, fn)
             "tap_element" -> parseElementTap(a, false, fn)
             "long_press_element" -> parseElementTap(a, true, fn)
             "tap_at" -> parseCoordinateTap(a, false, fn)
@@ -146,6 +177,8 @@ object ActionParser {
             "open_app" -> parseOpenApp(action, type)
             "wait" -> parseWait(action, type)
             "read_screen", "observe" -> ParseResult.Ok(ReadScreenAction(optBool(action, "include_ocr")))
+            "inspect_form" -> ParseResult.Ok(InspectFormAction(optBool(action, "include_values"), optBool(action, "include_ocr")))
+            "fill_field" -> parseFillField(action, type)
             "draw", "ink", "guidance", "label", "point", "show_guidance" -> parseGuidance(action, type)
             "annotate_element", "annotate", "circle_text", "underline_text", "highlight_text", "strike_through", "spotlight_element" -> parseAnnotate(action, type)
             "draw_shape", "shape", "draw_arrow", "draw_curve", "draw_connector", "draw_rectangle", "draw_bracket", "draw_freehand", "write_handwritten_text" -> parseAliasDrawShape(action, type)
@@ -170,6 +203,41 @@ object ActionParser {
     private fun parseCoordinateTap(a: JSONObject, longPress: Boolean, rawName: String): ParseResult { val x = optNumber(a, "x") ?: return ParseResult.Error("x is required.", rawName); val y = optNumber(a, "y") ?: return ParseResult.Error("y is required.", rawName); if (!validNormalized(x) || !validNormalized(y)) return ParseResult.Error("x and y must be 0..1000.", rawName); val expect = ensureExpect(a.optString("expect"), rawName) ?: return ParseResult.Error("Invalid expect value.", rawName); return ParseResult.Ok(TapAction(x = x, y = y, longPress = longPress, screenVersion = optVersion(a), expect = expect)) }
     private fun legacyTap(a: JSONObject, longPress: Boolean): ParseResult { val id = optElementId(a); if (id != null) { val version = optVersion(a); val expect = ensureExpect(a.optString("expect"), "tap") ?: return ParseResult.Error("Invalid expect value.", "tap"); return ParseResult.Ok(TapAction(elementId = id, longPress = longPress, screenVersion = version, expect = expect)) }; val x = optNumber(a, "x") ?: return ParseResult.Error("tap needs element_id or x,y.", "tap"); val y = optNumber(a, "y") ?: return ParseResult.Error("tap needs element_id or x,y.", "tap"); if (!validNormalized(x) || !validNormalized(y)) return ParseResult.Error("x and y must be 0..1000.", "tap"); val expect = ensureExpect(a.optString("expect"), "tap") ?: return ParseResult.Error("Invalid expect value.", "tap"); return ParseResult.Ok(TapAction(x = x, y = y, longPress = longPress, screenVersion = optVersion(a), expect = expect)) }
     private fun parseType(a: JSONObject, tool: Boolean, rawName: String): ParseResult { val text = a.optString("text"); if (text.isEmpty()) return ParseResult.Error("text is required.", rawName); if (text.length > 4000) return ParseResult.Error("text is too long.", rawName); val id = optElementId(a); val version = optVersion(a); if (id != null && version == null) return ParseResult.Error("screen_version is required with element_id.", rawName); return ParseResult.Ok(TypeTextAction(text, id, optBool(a, "replace"), version)) }
+    private fun parseFillField(a: JSONObject, rawName: String): ParseResult {
+        val fieldId = a.optString("field_id").ifBlank { a.optString("fieldId") }.trim().uppercase()
+        if (fieldId.isEmpty()) return ParseResult.Error("field_id is required.", rawName)
+        if (!fieldId.matches(Regex("^F\\d{1,3}$"))) return ParseResult.Error("field_id must look like F1.", rawName)
+        val version = optInt(a, "form_version") ?: optInt(a, "formVersion")
+            ?: return ParseResult.Error("form_version is required.", rawName)
+        if (version < 0) return ParseResult.Error("form_version must be valid.", rawName)
+        val rawValue = if (a.has("value") && !a.isNull("value")) a.opt("value") else null
+        val literal = when (rawValue) {
+            is String -> rawValue
+            is Number -> rawValue.toString()
+            null -> null
+            else -> return ParseResult.Error("value must be text.", rawName)
+        }
+        val ref = a.optString("value_ref").ifBlank { a.optString("valueRef") }.trim().takeIf { it.isNotEmpty() }
+        if (literal != null && ref != null) return ParseResult.Error("Give either value or value_ref, not both.", rawName)
+        if (literal == null && ref == null) return ParseResult.Error("value or value_ref is required.", rawName)
+        if (literal != null) {
+            if (literal.isEmpty()) return ParseResult.Error("value is empty.", rawName)
+            if (literal.length > TextEditPlanner.MAX_TYPED_CHARS) return ParseResult.Error("value is too long.", rawName)
+        }
+        val maxWords = optInt(a, "max_words")?.let {
+            if (it !in 1..TextEditPlanner.MAX_TYPED_CHARS) return ParseResult.Error("max_words must be 1..4000.", rawName)
+            it
+        }
+        val maxChars = optInt(a, "max_chars")?.let {
+            if (it !in 1..TextEditPlanner.MAX_TYPED_CHARS) return ParseResult.Error("max_chars must be 1..4000.", rawName)
+            it
+        }
+        val mode = a.optString("limit_mode", "at_most").trim().lowercase()
+        if (mode !in setOf("at_most", "exactly")) return ParseResult.Error("limit_mode must be at_most or exactly.", rawName)
+        val replace = if (a.has("replace")) optBool(a, "replace") else true
+        return ParseResult.Ok(FillFieldAction(fieldId, version, literal, ref, maxWords, maxChars, mode, replace))
+    }
+
     private fun parseKey(a: JSONObject, rawName: String): ParseResult { val key = a.optString("key").trim().lowercase(); if (key.isEmpty()) return ParseResult.Error("key is required.", rawName); val normalized = if (key == "return") "enter" else key; if (normalized !in allowedKeys) return ParseResult.Error("Unsupported key: ${key.take(20)}", rawName); return ParseResult.Ok(PressKeyAction(normalized, optVersion(a))) }
     private fun parseScroll(a: JSONObject, rawName: String): ParseResult { val dir = a.optString("direction").trim().lowercase(); if (dir !in allowedDirections) return ParseResult.Error("direction must be up, down, left or right.", rawName); val id = optElementId(a); val version = optVersion(a); if (id != null && version == null) return ParseResult.Error("screen_version is required with element_id.", rawName); return ParseResult.Ok(ScrollAction(dir, id, version)) }
     private fun legacyScroll(a: JSONObject): ParseResult = if (a.has("direction") && !a.has("x1") && !a.has("to_x")) parseScroll(a, "scroll") else parseSwipe(a, "scroll")
@@ -180,10 +248,39 @@ object ActionParser {
     private fun parseGuidance(a: JSONObject, rawName: String): ParseResult {
         val text = a.optString("text").ifBlank { a.optString("say") }.trim().take(300); val clear = optBool(a, "clear")
         val points = ArrayList<Pair<Double, Double>>(); val arr = a.optJSONArray("points") ?: a.optJSONArray("xy")
-        if (arr?.opt(0) is Number) for (i in 0 until arr.length().coerceAtMost(1200) step 2) if (i + 1 < arr.length()) { val x = arr.optDouble(i); val y = arr.optDouble(i + 1); if (validNormalized(x) && validNormalized(y)) points += x to y }
-        else if (arr != null) for (i in 0 until arr.length()) { val pair = arr.optJSONArray(i); if (pair != null && pair.length() >= 2) { val x = pair.optDouble(0, Double.NaN); val y = pair.optDouble(1, Double.NaN); if (validNormalized(x) && validNormalized(y)) points += x to y } else { val obj = arr.optJSONObject(i) ?: continue; val x = optNumber(obj, "x") ?: continue; val y = optNumber(obj, "y") ?: continue; if (validNormalized(x) && validNormalized(y)) points += x to y } }
+        if (arr != null) {
+            if (arr.opt(0) is Number) {
+                for (i in 0 until arr.length().coerceAtMost(1200) step 2) {
+                    if (i + 1 < arr.length()) {
+                        val x = arr.optDouble(i); val y = arr.optDouble(i + 1)
+                        if (validNormalized(x) && validNormalized(y)) points += x to y
+                    }
+                }
+            } else {
+                for (i in 0 until arr.length()) {
+                    val pair = arr.optJSONArray(i)
+                    if (pair != null && pair.length() >= 2) {
+                        val x = pair.optDouble(0, Double.NaN); val y = pair.optDouble(1, Double.NaN)
+                        if (validNormalized(x) && validNormalized(y)) points += x to y
+                    } else {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val x = optNumber(obj, "x") ?: continue; val y = optNumber(obj, "y") ?: continue
+                        if (validNormalized(x) && validNormalized(y)) points += x to y
+                    }
+                }
+            }
+        }
         if (points.isEmpty()) { val x = optNumber(a, "x"); val y = optNumber(a, "y"); if (x != null && y != null && validNormalized(x) && validNormalized(y)) points += x to y }
         val shape = a.optString("shape", "freehand").lowercase(); if (points.isEmpty() && !(clear || text.isNotEmpty())) return ParseResult.Error("Guidance needs text or at least one point.", rawName); if (!clear && shape !in setOf("freehand", "ellipse", "rectangle", "arrow", "star", "parachute")) return ParseResult.Error("Unknown drawing shape.", rawName)
+        if (!clear) {
+            when (shape) {
+                "ellipse", "rectangle", "star", "parachute" ->
+                    if (points.size != 2) return ParseResult.Error("$shape needs two opposite corners.", rawName)
+                "arrow" -> if (points.size < 2) return ParseResult.Error("arrow needs a tail and a tip.", rawName)
+                // A single point is valid only as the caption anchor of a text-only label.
+                "freehand" -> if (points.size == 1 && text.isEmpty()) return ParseResult.Error("freehand needs at least two points.", rawName)
+            }
+        }
         val color = a.optString("color", "cyan").lowercase(); val normalized = DrawPalette.normalize(color) ?: "#22D3EE"
         return ParseResult.Ok(GuidanceAction(text, points, clear, normalized, shape))
     }

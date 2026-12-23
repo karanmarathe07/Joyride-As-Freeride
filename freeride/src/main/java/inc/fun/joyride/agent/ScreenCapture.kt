@@ -42,6 +42,8 @@ class ScreenCapture(
     private val projection: MediaProjection,
     private val overlayMask: (Bitmap) -> Rect? = { null },
     private val extraOverlayMasks: () -> List<Rect> = { emptyList() },
+    /** Local privacy gate. When true, the frame is not encoded, stored or sent to any provider. */
+    private val privacyWithhold: (Int, Int) -> Boolean = { _, _ -> false },
     private val onEnded: () -> Unit,
 ) : AutoCloseable {
     private val maskPaint = Paint().apply { color = Color.BLACK }
@@ -129,6 +131,8 @@ class ScreenCapture(
                 val cropped = if (paddedWidth != image.width)
                     Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height) else bitmap
                 try {
+                    // Withhold the frame entirely when a sensitive region cannot be masked safely.
+                    if (runCatching { privacyWithhold(cropped.width, cropped.height) }.getOrDefault(true)) return
                     val masks = ArrayList<Rect>(4)
                     overlayMask(cropped)?.let { masks += it }
                     masks += scaleExtraMasks(cropped)

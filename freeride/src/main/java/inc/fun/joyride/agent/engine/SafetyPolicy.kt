@@ -75,7 +75,9 @@ object SafetyPolicy {
         return when (action) {
             is TapAction -> classifyTap(action, snapshot, profile)
             is TypeTextAction -> classifyType(action, snapshot, profile)
+            is FillFieldAction -> classifyFill(action, snapshot, profile)
             is PressKeyAction -> classifyKey(action, snapshot, profile)
+            is InspectFormAction -> PolicyDecision.Allow
             is OpenAppAction -> PolicyDecision.Allow
             is ScrollAction, is SwipeAction, is WaitAction, is ReadScreenAction,
             is GuidanceAction, is PlanAction, is FinishAction,
@@ -87,7 +89,8 @@ object SafetyPolicy {
     }
 
     fun isMutation(action: AgentAction): Boolean = when (action) {
-        is TapAction, is TypeTextAction, is PressKeyAction, is ScrollAction, is SwipeAction, is OpenAppAction -> true
+        is TapAction, is TypeTextAction, is PressKeyAction, is ScrollAction, is SwipeAction, is OpenAppAction,
+        is FillFieldAction -> true
         else -> false
     }
 
@@ -98,6 +101,7 @@ object SafetyPolicy {
     fun targetElement(action: AgentAction, snapshot: ScreenSnapshot): UiElement? = when (action) {
         is TapAction -> snapshot.element(action.elementId)
         is TypeTextAction -> snapshot.element(action.elementId) ?: snapshot.element(snapshot.focusedEditableId)
+        is FillFieldAction -> snapshot.element(action.elementId)
         is ScrollAction -> snapshot.element(action.elementId)
         is PressKeyAction -> snapshot.element(snapshot.focusedEditableId)
         else -> null
@@ -210,33 +214,41 @@ object SafetyPolicy {
         return PolicyDecision.Allow
     }
 
-    private fun classifyType(action: TypeTextAction, snapshot: ScreenSnapshot, profile: AppProfile): PolicyDecision {
-        val target = snapshot.element(action.elementId) ?: snapshot.element(snapshot.focusedEditableId)
-        if (action.elementId != null && target == null) return PolicyDecision.Allow // executor reports missing element
-        if (target != null) {
-            if (target.sensitive) {
-                return PolicyDecision.Block(
-                    "sensitive_field",
-                    "Passwords, PINs, card numbers and other sensitive fields are never filled automatically. Ask the user to type it themselves.",
-                )
-            }
-            val label = target.label + " " + target.hint + " " + target.resourceShort
-            if (sensitiveInput.containsMatchIn(label)) {
-                return PolicyDecision.Block(
-                    "sensitive_field",
-                    "That field looks sensitive. Freeride never fills passwords, PINs, OTPs or payment details automatically; ask the user to type it.",
-                )
-            }
+    private fun classifyFieldTarget(
+        target: UiElement,
+        snapshot: ScreenSnapshot,
+        profile: AppProfile,
+        value: String,
+    ): PolicyDecision {
+        if (ConsentPolicy.isConsentControl(target.role, target.label + " " + target.hint)) {
+            return PolicyDecision.Block(
+                "consent_required",
+                "Legal terms, declarations and optional consent are never accepted automatically. The user must choose them.",
+            )
         }
-        val kind = privateInfoKind(action.text)
-        if (kind != null) {
+        val classification = SensitiveClassifier.classifyElement(target, snapshot)
+        if (classification.sensitive) {
+            return PolicyDecision.Block(
+                "sensitive_field",
+                "Passwords, PINs, OTPs, card numbers and other sensitive fields are never filled automatically. Ask the user to type it themselves.",
+            )
+        }
+        if (classification.postalPin) {
             return confirm(
-                "Share private information?",
-                "Type a ${kind} into the ${target?.label?.take(40)?.ifBlank { "focused" } ?: "focused"} field? The value is hidden here.",
+                "Fill postal PIN code?",
+                "Type the postal PIN code into the ${target.label.take(40).ifBlank { "focused" }} field? It is shown only on the phone. Confirm that this field is a postal address PIN, not a login or payment PIN.",
                 "private_info",
             )
         }
-        if (target != null && profile.category == AppCategory.FINANCIAL) {
+        val kind = privateInfoKind(value)
+        if (kind != null) {
+            return confirm(
+                "Share private information?",
+                "Type a ${kind} into the ${target.label.take(40).ifBlank { "focused" }} field? The value is hidden here.",
+                "private_info",
+            )
+        }
+        if (profile.category == AppCategory.FINANCIAL) {
             val label = target.label + " " + target.resourceShort
             if (Regex("\\b(amount|payee|upi|account|ifsc|card|bank|beneficiary)\\b", RegexOption.IGNORE_CASE)
                     .containsMatchIn(label)
@@ -247,6 +259,36 @@ object SafetyPolicy {
                     "payment",
                 )
             }
+        }
+        return PolicyDecision.Allow
+    }
+
+    private fun classifyType(action: TypeTextAction, snapshot: ScreenSnapshot, profile: AppProfile): PolicyDecision {
+        val target = snapshot.element(action.elementId) ?: snapshot.element(snapshot.focusedEditableId)
+        if (action.elementId != null && target == null) return PolicyDecision.Allow // executor reports missing element
+        if (target != null) return classifyFieldTarget(target, snapshot, profile, action.text)
+        val kind = privateInfoKind(action.text)
+        if (kind != null) {
+            return confirm(
+                "Share private information?",
+                "Type a ${kind} into the focused field? The value is hidden here.",
+                "private_info",
+            )
+        }
+        return PolicyDecision.Allow
+    }
+
+    private fun classifyFill(action: FillFieldAction, snapshot: ScreenSnapshot, profile: AppProfile): PolicyDecision {
+        val target = snapshot.element(action.elementId)
+        val value = action.resolvedValue ?: action.value.orEmpty()
+        if (target != null) return classifyFieldTarget(target, snapshot, profile, value)
+        val kind = privateInfoKind(value)
+        if (kind != null) {
+            return confirm(
+                "Share private information?",
+                "Type a ${kind} into the form field? The value is hidden here.",
+                "private_info",
+            )
         }
         return PolicyDecision.Allow
     }
