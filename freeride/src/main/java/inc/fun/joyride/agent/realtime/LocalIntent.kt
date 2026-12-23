@@ -63,11 +63,16 @@ object LocalCommandParser {
         RegexOption.IGNORE_CASE,
     )
 
-    private val stopRegex = Regex(
-        "^(?:stop|stop\\s+it|stop\\s+that|cancel|cancel\\s+that|abort|halt|never\\s*mind|nevermind|" +
-            "forget\\s+it|that'?s\\s+enough|enough|shut\\s+up)$",
-        RegexOption.IGNORE_CASE,
-    )
+    private fun stopRegex(assistantName: String): Regex {
+        val words = assistantName.trim().lowercase().split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }.joinToString("\\s+") { Regex.escape(it) }
+        val names = listOf("freeride", "free\\s+ride", words).filter { it.isNotEmpty() }.distinct()
+        return Regex(
+            "^(?:stop|stop\\s+it|stop\\s+that|cancel|cancel\\s+that|abort|halt|never\\s*mind|nevermind|" +
+                "forget\\s+it|that'?s\\s+enough|enough|shut\\s+up|stop\\s+(?:${names.joinToString("|")}))$",
+            RegexOption.IGNORE_CASE,
+        )
+    }
     private val waitRegex = Regex(
         "^(?:wait|wait\\s+a\\s+(?:second|moment|minute)|hold\\s+on|hold\\s+up|one\\s+moment|" +
             "give\\s+me\\s+a\\s+(?:second|moment))$",
@@ -145,7 +150,7 @@ object LocalCommandParser {
         }
 
     /** Parses one clause (already split from the streamed transcript). */
-    fun parseClause(rawClause: String): ClauseParse {
+    fun parseClause(rawClause: String, assistantName: String = "Freeride"): ClauseParse {
         var clause = rawClause.replace(punctuation, "").trim()
         if (clause.isEmpty()) return ClauseParse.Ignored(false)
         clause = clause.replace(fillerPrefix, "").trim()
@@ -158,7 +163,7 @@ object LocalCommandParser {
         val sensitiveContext = containsSensitive(clause)
 
         // "never mind" is a stop command, not a negated command.
-        if (stopRegex.matches(clause)) {
+        if (stopRegex(assistantName).matches(clause)) {
             return ClauseParse.Command(LocalIntent(LocalIntentKind.STOP, sourceText = clause))
         }
         if (waitRegex.matches(clause)) {

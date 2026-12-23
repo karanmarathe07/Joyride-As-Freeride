@@ -14,7 +14,7 @@ import com.k2fsa.sherpa.onnx.*
 internal const val WAKE_RATE = 16000
 
 /** One stream per listening period. Only the inference thread touches the native handles. */
-internal class WakeStream(assets: AssetManager, name: String) : AutoCloseable {
+internal class WakeStream(assets: AssetManager, name: String, tuning: WakeTuning = WakeTuning.NORMAL) : AutoCloseable {
     private val keywords = run {
         fun lines(path: String) = assets.open("wake/$path.txt").bufferedReader().use { it.readLines() }
         val scores = lines("scores")
@@ -34,7 +34,7 @@ internal class WakeStream(assets: AssetManager, name: String) : AutoCloseable {
             tokens = "wake/tokens.txt", numThreads = 1, provider = "cpu"
         ),
         keywordsFile = "wake/keywords.txt",
-        maxActivePaths = 4, keywordsScore = 1.85f, keywordsThreshold = .10f, numTrailingBlanks = 1
+        maxActivePaths = 4, keywordsScore = tuning.score, keywordsThreshold = tuning.threshold, numTrailingBlanks = 1
     ))
     private val stream = try {
         spotter.createStream(keywords)
@@ -48,7 +48,7 @@ internal class WakeStream(assets: AssetManager, name: String) : AutoCloseable {
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
             when (spotter.getResult(stream).keyword.trim()) {
-                "wake" -> return true
+                "wake" -> { spotter.reset(stream); return true }
                 "ignore" -> spotter.reset(stream)
             }
         }
@@ -74,7 +74,8 @@ internal class SherpaWakeDetector(private val context: Context) : WakeDetector {
         current = listener
         Thread({
             try {
-                WakeStream(context.assets, AgentSettings.assistantName(context)).use { stream ->
+                val tuning = WakeTuning.forSensitivity(AgentSettings.wakeSensitivity(context))
+                WakeStream(context.assets, AgentSettings.assistantName(context), tuning).use { stream ->
                     val main = android.os.Handler(context.mainLooper)
                     val detected = listener.listen(stream) { silent ->
                         main.post {
@@ -85,15 +86,20 @@ internal class SherpaWakeDetector(private val context: Context) : WakeDetector {
                             }
                         }
                     }
-                    if (detected) onWake()
+                    if (detected) {
+                        listener.awaitingHandoff = true
+                        onWake()
+                    }
                 }
             } catch (error: Throwable) {
                 if (!listener.cancelled) onError(error)
             } finally {
-                listener.stop()
+                if (!listener.awaitingHandoff) listener.stop()
             }
         }, "FreerideWake").start()
     }
+
+    fun takeDetectedRecorder(): AudioRecord? = current?.takeDetectedRecorder()
 
     override fun release() {
         ready = false
@@ -108,6 +114,11 @@ internal class SherpaWakeDetector(private val context: Context) : WakeDetector {
         @Volatile var cancelled = false
             private set
         private var recorder: AudioRecord? = null
+        @Volatile var awaitingHandoff = false
+        @Synchronized fun takeDetectedRecorder(): AudioRecord? {
+            if (cancelled || !awaitingHandoff) return null
+            return recorder.also { recorder = null }
+        }
 
         @SuppressLint("MissingPermission") // WakeCoordinator checks permissions before starting.
         @Synchronized private fun open(source: Int) {
@@ -117,7 +128,7 @@ internal class SherpaWakeDetector(private val context: Context) : WakeDetector {
             val min = AudioRecord.getMinBufferSize(WAKE_RATE, mono, pcm)
             check(min > 0)
             val mic = AudioRecord(source,
-                WAKE_RATE, mono, pcm, maxOf(min * 2, WAKE_RATE))
+                WAKE_RATE, mono, pcm, maxOf(min * 2, WAKE_RATE * 2))
             recorder = mic
             check(mic.state == AudioRecord.STATE_INITIALIZED)
             mic.startRecording()
@@ -160,7 +171,8 @@ internal class SherpaWakeDetector(private val context: Context) : WakeDetector {
                     }
                 }
                 if (used < pcm.size) {
-                    Thread.sleep(30)
+                    // Sleep until the remaining samples are due, capped for prompt cancellation.
+                    Thread.sleep(((pcm.size - used) * 1000L / WAKE_RATE).coerceIn(1L, 40L))
                     continue
                 }
                 var peak = 0

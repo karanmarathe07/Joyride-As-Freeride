@@ -42,7 +42,11 @@ class WakeCoordinatorTest {
         var foreground = true
         var appVisible = true
         var serviceAccepted = true
+        var returnToWake = true
         var testing = false
+        var backgroundAssistant = false
+        override fun invokeBackgroundAssistant() = backgroundAssistant
+        override fun prepareCommandCapture() { events += "prepare.capture" }
         override fun consumeTest() = testing.also { testing = false }
         var chimes = 0
         var enters = 0
@@ -61,6 +65,7 @@ class WakeCoordinatorTest {
         override fun hasPermissions() = permissions
         override fun isForeground() = foreground
         override fun isAppVisible() = appVisible
+        override fun shouldReturnToWake() = returnToWake
 
         override fun playWakeChime() {
             chimes++
@@ -114,6 +119,28 @@ class WakeCoordinatorTest {
         onServiceReady()
         assertTrue(listening)
         assertTrue(detector.running)
+    }
+
+    @Test fun selectedAssistantConsumesBackgroundWakeOnce() {
+        val (detector, port, coordinator) = fresh()
+        port.foreground = false
+        port.backgroundAssistant = true
+        coordinator.startListening(detector)
+        val wake = detector.wake!!
+        wake()
+        wake()
+        assertTrue(coordinator.sessionFlow)
+        assertEquals(1, detector.releases)
+        assertEquals(1, port.chimes)
+        assertEquals(0, port.notifications)
+    }
+
+    @Test fun captureTransferPrecedesForegroundRelease() {
+        val (detector, port, coordinator) = fresh()
+        coordinator.startListening(detector)
+        detector.fireWake()
+        val prepare = port.events.indexOf("prepare.capture")
+        assertTrue(prepare >= 0 && prepare < port.events.indexOf("detector.release"))
     }
 
     @Test
@@ -244,7 +271,7 @@ class WakeCoordinatorTest {
     }
 
     @Test
-    fun sessionEndInBackgroundWaitsForVisibleAppAndPermission() {
+    fun sessionEndAttemptsWakeReturnAndHandlesPermissionBlock() {
         val (detector, port, coordinator) = fresh()
         port.foreground = false
         coordinator.startListening(detector)
@@ -255,17 +282,66 @@ class WakeCoordinatorTest {
         port.appVisible = false
         val startsBefore = port.starts
         coordinator.onSessionEnded()
+        assertEquals(startsBefore + 1, port.starts)
+        assertTrue(coordinator.serviceStarting)
+        coordinator.onServiceReady()
+        assertTrue(coordinator.listening)
+        assertFalse(coordinator.needsReopen)
+        // Permission loss while listening stops the detector but keeps the user's preference.
+        port.permissions = false
+        coordinator.onPermissionsLost()
+        assertTrue(coordinator.wanted)
+        assertFalse(coordinator.listening)
+        assertFalse(detector.running)
+        assertTrue(coordinator.blockedByPermission)
+        assertTrue(coordinator.paused)
+        port.permissions = true
+        coordinator.onAppVisible()
+        assertTrue(port.starts > startsBefore + 1)
+        coordinator.onServiceReady()
+        assertTrue(coordinator.listening)
+        assertFalse(coordinator.blockedByPermission)
+    }
+
+    @Test
+    fun sessionEndWithReturnOffStopsWakeListening() {
+        val (detector, port, coordinator) = fresh()
+        coordinator.startListening(detector)
+        detector.fireWake()
+        assertTrue(coordinator.sessionFlow)
+        port.returnToWake = false
+        coordinator.onSessionEnded()
+        assertFalse(coordinator.wanted)
+        assertFalse(coordinator.listening)
+        assertFalse(coordinator.sessionFlow)
+        assertEquals(false, port.persisted)
+        assertTrue(port.stops >= 1)
+        val startsBefore = port.starts
+        coordinator.onAppVisible()
         assertEquals(startsBefore, port.starts)
+        assertFalse(coordinator.listening)
+        assertEquals(0, port.enters - 1)
+    }
+
+    @Test
+    fun backgroundRefusalKeepsReopenAndResumesWhenVisible() {
+        val (detector, port, coordinator) = fresh()
+        port.foreground = false
+        coordinator.startListening(detector)
+        detector.fireWake()
+        assertTrue(coordinator.onWakeNotificationOpened())
+        coordinator.onSessionStartRequested()
+        port.appVisible = false
+        port.serviceAccepted = false
+        val startsBefore = port.starts
+        coordinator.onSessionEnded()
+        assertEquals(startsBefore + 1, port.starts)
         assertTrue(coordinator.needsReopen)
         assertFalse(coordinator.listening)
-        port.permissions = false
-        coordinator.onAppVisible()
-        assertTrue(coordinator.blockedByPermission)
-        assertEquals(startsBefore, port.starts)
-        port.permissions = true
+        port.serviceAccepted = true
         port.appVisible = true
         coordinator.onAppVisible()
-        assertTrue(port.starts > startsBefore)
+        assertTrue(port.starts > startsBefore + 1)
         coordinator.onServiceReady()
         assertTrue(coordinator.listening)
         assertFalse(coordinator.needsReopen)

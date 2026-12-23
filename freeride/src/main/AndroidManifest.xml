@@ -18,6 +18,12 @@
                 <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".wake.VoiceQuestionActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleTop"/>
+        <service android:name=".wake.AssistantService" android:enabled="@bool/assistant_supported" android:permission="android.permission.BIND_VOICE_INTERACTION" android:exported="true">
+            <intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/assistant"/>
+        </service>
+        <service android:name=".wake.AssistantSessions" android:permission="android.permission.BIND_VOICE_INTERACTION" android:exported="true"/>
         <service android:name=".agent.AgentForeground" android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone"/>
         <service android:name=".wake.WakeListenerService" android:exported="false"

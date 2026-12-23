@@ -14,7 +14,7 @@ class LiveProtocolTest {
         assertEquals(1, modalities.length())
         assertEquals("AUDIO", modalities.getString(0))
         val tools = setup.getJSONArray("tools")
-        assertEquals(13, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
+        assertEquals(21, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
         assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
         assertTrue(setup.has("contextWindowCompression"))
@@ -133,7 +133,7 @@ class LiveProtocolTest {
 
     @Test fun toolCatalogDeclaresAllToolsWithRequiredParams() {
         assertEquals("gemini-3.1-flash-live-preview", ToolCatalog.MODEL_DEFAULT)
-        assertEquals(13, ToolCatalog.toolNames.size)
+        assertEquals(21, ToolCatalog.toolNames.size)
         val declarations = ToolCatalog.functionDeclarations()
         assertEquals(ToolCatalog.toolNames.size, declarations.length())
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
@@ -164,6 +164,14 @@ class LiveProtocolTest {
         assertEquals(listOf("ms"), required("wait"))
         assertEquals(listOf("steps"), required("set_plan"))
         assertEquals(listOf("summary"), required("finish_task"))
+        assertEquals(emptyList<String>(), required("annotate_element"))
+        assertEquals(listOf("shape"), required("draw_shape"))
+        assertEquals(listOf("elements"), required("draw_diagram"))
+        assertEquals(emptyList<String>(), required("style_drawing"))
+        assertEquals(emptyList<String>(), required("transform_drawing"))
+        assertEquals(listOf("target"), required("remove_drawing"))
+        assertEquals(emptyList<String>(), required("clear_drawings"))
+        assertEquals(emptyList<String>(), required("keep_drawing"))
 
         for (i in 0 until declarations.length()) {
             val d = declarations.getJSONObject(i)

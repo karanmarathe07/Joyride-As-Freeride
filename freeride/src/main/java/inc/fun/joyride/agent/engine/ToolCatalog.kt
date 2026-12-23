@@ -9,7 +9,9 @@ object ToolCatalog {
 
     val toolNames: List<String> = listOf(
         "read_screen", "tap_element", "long_press_element", "tap_at", "type_text", "press_key",
-        "scroll", "swipe", "open_app", "wait", "show_guidance", "set_plan", "finish_task",
+        "scroll", "swipe", "open_app", "wait", "show_guidance", "annotate_element", "draw_shape",
+        "draw_diagram", "style_drawing", "transform_drawing", "remove_drawing", "clear_drawings",
+        "keep_drawing", "set_plan", "finish_task",
     )
 
     fun functionDeclarations(): JSONArray {
@@ -25,6 +27,14 @@ object ToolCatalog {
         arr.put(openApp())
         arr.put(wait())
         arr.put(showGuidance())
+        arr.put(annotateElement())
+        arr.put(drawShape())
+        arr.put(drawDiagram())
+        arr.put(styleDrawing())
+        arr.put(transformDrawing())
+        arr.put(removeDrawing())
+        arr.put(clearDrawings())
+        arr.put(keepDrawing())
         arr.put(setPlan())
         arr.put(finishTask())
         return arr
@@ -153,6 +163,131 @@ object ToolCatalog {
             "shape" to str("Freehand uses ordered points. For ellipse, rectangle, star or parachute give two opposite corners. For arrow give tail and tip.", listOf("freehand", "ellipse", "rectangle", "arrow", "star", "parachute")),
         )
         return fn("show_guidance", "Show non-interactive visual guidance to the user (caption, label or ink line). Does not touch apps.", schema(props))
+    }
+
+    private fun pointsArray(description: String): JSONObject = JSONObject()
+        .put("type", "ARRAY")
+        .put("description", description)
+        .put("items", schema(obj(
+            "x" to num("Horizontal position on the 0..1000 grid."),
+            "y" to num("Vertical position on the 0..1000 grid."),
+        ), listOf("x", "y")))
+
+    private fun annotationRect(): JSONObject = schema(obj(
+        "x" to num("Left edge on the 0..1000 grid."),
+        "y" to num("Top edge on the 0..1000 grid."),
+        "width" to num("Width on the 0..1000 grid."),
+        "height" to num("Height on the 0..1000 grid."),
+    ), listOf("x", "y", "width", "height"))
+
+    private fun annotateElement(): JSONObject {
+        val props = obj(
+            "element_id" to str("Element id from the latest screen observation, for example E4. Preferred."),
+            "target_label" to str("Exact visible label to match when no element id is available. Must match exactly one visible element."),
+            "screen_version" to int("screenVersion that element_id or target_label belongs to. Stale versions are rejected."),
+            "rect" to annotationRect(),
+            "shape" to str("Annotation shape.", listOf("circle", "oval", "box", "underline", "highlight", "arrow", "label", "callout")),
+            "text" to str("Short label or callout text (max 120 characters). Never include passwords, codes or private content."),
+            "color" to str("Colour name (blue, cyan, green, yellow, orange, red, white) or #RRGGBB."),
+            "stroke_width" to num("Optional stroke width 0.5..30."),
+            "auto" to bool("True for a subtle, short-lived automatic annotation used occasionally when it clearly helps. Skipped when automatic annotations are disabled or the target is uncertain."),
+            "keep" to bool("Keep until cleared instead of auto-expiring."),
+            "duration_ms" to int("Optional visible duration in ms (500..120000). Automatic annotations stay short.", 500, 120000),
+        )
+        return fn(
+            "annotate_element",
+            "Draw an annotation on Freeride's overlay over a visible screen element: circle, oval, box, underline, highlight, arrow, label or callout. Use accessibility element_id with the latest screen_version when possible; target_label when the id is unavailable; rect only as a visual fallback. Automatic annotations must be occasional, short and skipped if uncertain.",
+            schema(props),
+        )
+    }
+
+    private fun drawShape(): JSONObject {
+        val props = obj(
+            "shape" to str("Shape type. circle/oval/rounded_rect/rect/highlight need two opposite corners. arrow/line/underline need two points (tail and tip, or start and end). curve/freehand need ordered points. label needs one point and text. callout needs one point, optional target point and text. step needs one point (numbered in order). path uses svg_path.", listOf("circle", "oval", "rounded_rect", "rect", "arrow", "line", "curve", "underline", "highlight", "freehand", "label", "callout", "step", "path")),
+            "points" to pointsArray("Ordered points on the 0..1000 grid (max 200)."),
+            "svg_path" to str("SVG path data for shape=path. Supported commands: M L H V C S Q T Z (absolute or relative). Coordinates use the 0..1000 grid; arcs are rejected."),
+            "text" to str("Short label text (max 120 characters). Never include private content."),
+            "color" to str("Colour name or #RRGGBB."),
+            "stroke_width" to num("Stroke width 0.5..30."),
+            "delay_ms" to int("Optional animation start delay in ms (0..10000).", 0, 10000),
+            "animation_ms" to int("Optional stroke animation duration in ms (100..4000).", 100, 4000),
+            "duration_ms" to int("Optional visible duration before auto-removal (500..120000). Standalone drawings stay until cleared when keep is true.", 500, 120000),
+            "keep" to bool("Keep the drawing until it is cleared or the session ends. Default true."),
+        )
+        return fn(
+            "draw_shape",
+            "Draw one standalone shape, path, arrow, label, callout, highlight or numbered step on Freeride's overlay (never inside another app's canvas). The drawing is validated and animated before it appears. Use draw_diagram for multi-part artwork.",
+            schema(props, listOf("shape")),
+        )
+    }
+
+    private fun drawDiagram(): JSONObject {
+        val elementSchema = schema(obj(
+            "shape" to str("Shape type (same values as draw_shape)."),
+            "points" to pointsArray("Points on the 0..1000 grid."),
+            "svg_path" to str("Validated SVG path data for shape=path."),
+            "text" to str("Short label or callout text."),
+            "color" to str("Optional colour name or #RRGGBB."),
+            "stroke_width" to num("Optional stroke width 0.5..30."),
+            "delay_ms" to int("Optional start delay in ms (0..10000).", 0, 10000),
+            "animation_ms" to int("Optional stroke animation duration in ms (100..4000).", 100, 4000),
+        ), listOf("shape"))
+        val props = obj(
+            "elements" to JSONObject().put("type", "ARRAY")
+                .put("description", "Ordered drawing plan (1..64 elements) of shapes, paths, text, colours and delays. Rendered in stages.")
+                .put("items", elementSchema),
+            "color" to str("Default colour for elements without one."),
+            "stroke_width" to num("Default stroke width 0.5..30."),
+            "duration_ms" to int("Optional visible duration before auto-removal (500..120000). Default persistent.", 500, 120000),
+            "keep" to bool("Keep until cleared. Default true."),
+        )
+        return fn(
+            "draw_diagram",
+            "Draw a multi-part drawing, flowchart, labelled diagram, house or simple character as a structured plan of shapes, paths, text, colours and order. The plan is validated and rendered in stages. Complex artwork may not be exact: report uncertainty honestly instead of claiming accuracy.",
+            schema(props, listOf("elements")),
+        )
+    }
+
+    private fun styleDrawing(): JSONObject {
+        val props = obj(
+            "target" to str("Drawing id (for example d2), last, all, or a shape kind such as arrow, circle, label, highlight. Default last."),
+            "color" to str("New colour name or #RRGGBB."),
+            "stroke_width" to num("New stroke width 0.5..30."),
+            "animation_speed" to num("Animation speed multiplier 0.25..3."),
+            "duration_ms" to int("Visible duration before auto-removal (500..120000).", 500, 120000),
+        )
+        return fn("style_drawing", "Change colour, stroke width, animation speed or visibility duration of existing drawing(s), for example 'make it blue'.", schema(props))
+    }
+
+    private fun transformDrawing(): JSONObject {
+        val props = obj(
+            "target" to str("Drawing id, last, all, or a shape kind. Default last."),
+            "move" to str("Quick move or scale: left, right, up, down, bigger or smaller.", listOf("left", "right", "up", "down", "bigger", "smaller")),
+            "dx" to num("Horizontal offset on the 0..1000 grid (-1000..1000). Negative moves left."),
+            "dy" to num("Vertical offset on the 0..1000 grid (-1000..1000). Negative moves up."),
+            "scale" to num("Uniform scale multiplier 0.2..4."),
+            "width_scale" to num("Horizontal scale multiplier 0.2..4."),
+            "height_scale" to num("Vertical scale multiplier 0.2..4."),
+        )
+        return fn("transform_drawing", "Move or resize an existing standalone drawing or annotation by voice, for example 'move it to the left' or 'make it bigger'.", schema(props))
+    }
+
+    private fun removeDrawing(): JSONObject {
+        val props = obj(
+            "target" to str("Required. Drawing id, last, all, or a shape kind such as arrow, circle, label, callout, highlight."),
+        )
+        return fn("remove_drawing", "Remove one drawing or all drawings of a shape kind, for example 'remove that arrow'.", schema(props, listOf("target")))
+    }
+
+    private fun clearDrawings(): JSONObject = fn(
+        "clear_drawings",
+        "Remove every drawing and annotation from Freeride's overlay, for example 'clear everything'.",
+        schema(obj()),
+    )
+
+    private fun keepDrawing(): JSONObject {
+        val props = obj("target" to str("Drawing id, last, all, or a shape kind. Default last."))
+        return fn("keep_drawing", "Keep a drawing visible until it is cleared explicitly, for example 'keep this drawing'.", schema(props))
     }
 
     private fun setPlan(): JSONObject {

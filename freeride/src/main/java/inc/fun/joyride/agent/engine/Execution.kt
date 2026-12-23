@@ -1,6 +1,11 @@
 package inc.`fun`.joyride.agent.engine
 
 import android.os.SystemClock
+import inc.`fun`.joyride.draw.AutoAnnotationGate
+import inc.`fun`.joyride.draw.DrawingPlan
+import inc.`fun`.joyride.draw.DrawingRequest
+import inc.`fun`.joyride.draw.DrawingResult
+import inc.`fun`.joyride.draw.NormalizedRect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,6 +56,18 @@ internal fun actionName(action: AgentAction): String = when (action) {
     is WaitAction -> "wait"
     is ReadScreenAction -> "read_screen"
     is GuidanceAction -> "show_guidance"
+    is AnnotateElementAction -> action.toolName
+    is DrawShapeAction -> action.toolName
+    is DrawDiagramAction -> action.toolName
+    is StyleDrawingAction -> "style_drawing"
+    is TransformDrawingAction -> "transform_drawing"
+    is RemoveDrawingAction -> "remove_drawing"
+    ClearDrawingsAction -> "clear_drawings"
+    ClearAnnotationsAction -> "clear_annotations"
+    UndoAnnotationAction -> "undo_annotation"
+    RedoAnnotationAction -> "redo_annotation"
+    StopDrawingAction -> "stop_drawing"
+    is KeepDrawingAction -> "keep_drawing"
     is PlanAction -> "set_plan"
     is FinishAction -> "finish_task"
 }
@@ -90,6 +107,8 @@ internal class ActionExecutor(
     private val answerOnly: Boolean,
     private val installedApps: () -> List<Pair<String, String>>,
     private val selfPackages: Set<String>,
+    private val autoAnnotate: () -> Boolean = { true },
+    private val annotationDurationMs: () -> Long = { 10_000L },
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private data class DispatchResult(
@@ -112,6 +131,8 @@ internal class ActionExecutor(
         val interrupted: Boolean,
         val elapsedMs: Long,
     )
+
+    private val autoGate = AutoAnnotationGate(clock)
 
     private fun now(): Long = clock()
 
@@ -157,6 +178,11 @@ internal class ActionExecutor(
             is ReadScreenAction -> executeRead(action, countToolCall)
             is WaitAction -> executeWait(action, countToolCall)
             is GuidanceAction -> executeGuidance(action, countToolCall)
+            is AnnotateElementAction, is DrawShapeAction, is DrawDiagramAction,
+            is StyleDrawingAction, is TransformDrawingAction, is RemoveDrawingAction,
+            is ClearDrawingsAction, is ClearAnnotationsAction, is UndoAnnotationAction,
+            is RedoAnnotationAction, is StopDrawingAction, is KeepDrawingAction ->
+                executeDrawing(action, countToolCall)
             is PlanAction -> executePlan(action, countToolCall)
             is FinishAction -> executeFinish(action, countToolCall)
             else -> executeMutation(action, countToolCall)
@@ -392,6 +418,93 @@ internal class ActionExecutor(
         )
         memory.recordResult(
             actionKey = action.loopKey(), summary = "Finish task", result = result,
+            baselineSignature = snap.signature, screenSignature = snap.signature,
+            isMutation = false, countMutation = false, countToolCall = countToolCall,
+        )
+        return ExecutionOutcome(result, state)
+    }
+
+    // ---------------------------------------------------------------- drawing actions
+
+    private suspend fun executeDrawing(action: AgentAction, countToolCall: Boolean): ExecutionOutcome {
+        val started = now()
+        val name = actionName(action)
+        val state = currentState()
+        val plan = DrawingActionPlanner.plan(
+            action = action,
+            snapshot = state.snapshot,
+            autoAnnotationsAllowed = autoAnnotate(),
+            autoAnnotationReady = autoGate.allowed(),
+            annotationDurationMs = annotationDurationMs(),
+        )
+        val request: DrawingRequest = when (plan) {
+            is DrawingActionPlan.Failed -> return drawingOutcome(
+                action = action, name = name, state = state, success = false,
+                status = plan.status, message = plan.message, data = plan.data,
+                stale = plan.status == "stale", countToolCall = countToolCall, startedAt = started,
+            )
+            is DrawingActionPlan.Skipped -> return drawingOutcome(
+                action = action, name = name, state = state, success = true,
+                dispatched = false, verified = false,
+                status = plan.status, message = plan.message, data = null,
+                hint = "Continue with the task.",
+                countToolCall = countToolCall, startedAt = started,
+            )
+            is DrawingActionPlan.Ready -> plan.request
+        }
+
+        emit(AgentPhase.ACTING, action.summary())
+        val result = try {
+            withContext(Dispatchers.Main.immediate) { ui.draw(request) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            DrawingResult(false, "failed", "The drawing overlay could not apply the request.")
+        }
+        if (action is AnnotateElementAction && action.auto && result.ok) autoGate.mark()
+        val data = result.data ?: if (result.ids.isNotEmpty()) {
+            JSONObject().put("drawing_ids", JSONArray().also { arr -> result.ids.forEach { arr.put(it) } })
+        } else null
+        return drawingOutcome(
+            action = action, name = name, state = state, success = result.ok,
+            status = result.status.ifBlank { if (result.ok) "ok" else "failed" },
+            message = result.message.ifBlank {
+                if (result.ok) action.summary() else "The drawing request could not be applied."
+            },
+            data = data, countToolCall = countToolCall, startedAt = started,
+        )
+    }
+
+    private suspend fun drawingOutcome(
+        action: AgentAction, name: String, state: ScreenState, success: Boolean,
+        status: String, message: String, data: JSONObject?, countToolCall: Boolean, startedAt: Long,
+        dispatched: Boolean = success, verified: Boolean = success, stale: Boolean = false,
+        hint: String = if (success) {
+            "The overlay has been updated. Continue or finish the task."
+        } else if (stale) {
+            "Use the fresh screen state and element ids, or continue with another action."
+        } else {
+            "Use the fresh screen state and try again, or continue with another action."
+        },
+    ): ExecutionOutcome {
+        val snap = state.snapshot
+        val result = ActionResult(
+            success = success,
+            action = name,
+            status = status,
+            message = message,
+            dispatched = dispatched,
+            screenChanged = false,
+            verified = verified,
+            previousVersion = snap.version,
+            newVersion = snap.version,
+            durationMs = (now() - startedAt).coerceAtLeast(0),
+            stale = stale,
+            hint = hint,
+            data = data,
+        )
+        memory.recordResult(
+            actionKey = action.loopKey(), summary = action.summary(), result = result,
             baselineSignature = snap.signature, screenSignature = snap.signature,
             isMutation = false, countMutation = false, countToolCall = countToolCall,
         )
@@ -1135,5 +1248,186 @@ internal class ActionExecutor(
             }
         }
         return VerifyOutcome(verified, changed, after, interrupted, (now() - started).coerceAtLeast(0))
+    }
+}
+
+/** Pure planning result for one drawing or annotation action. */
+internal sealed interface DrawingActionPlan {
+    data class Ready(val request: DrawingRequest) : DrawingActionPlan
+    data class Failed(val status: String, val message: String, val data: JSONObject? = null) : DrawingActionPlan
+    data class Skipped(val status: String, val message: String) : DrawingActionPlan
+}
+
+/** Builds overlay requests from validated drawing actions without touching the overlay. */
+internal object DrawingActionPlanner {
+    fun plan(
+        action: AgentAction,
+        snapshot: ScreenSnapshot,
+        autoAnnotationsAllowed: Boolean,
+        autoAnnotationReady: Boolean,
+        annotationDurationMs: Long,
+    ): DrawingActionPlan = when (action) {
+        is AnnotateElementAction -> prepareAnnotation(
+            action, snapshot, autoAnnotationsAllowed, autoAnnotationReady, annotationDurationMs,
+        )
+        is DrawShapeAction -> {
+            val element = action.element
+            val plan = DrawingPlan(
+                elements = listOf(element),
+                keep = action.keep,
+                durationMs = action.durationMs,
+                color = element.color,
+                strokeWidth = element.strokeWidth,
+            )
+            DrawingActionPlan.Ready(
+                DrawingRequest.Draw(plan, persistent = action.keep, visibleMs = action.durationMs),
+            )
+        }
+        is DrawDiagramAction -> {
+            val plan = action.plan
+            val keep = plan.keep ?: action.keep
+            val duration = plan.durationMs ?: action.durationMs
+            DrawingActionPlan.Ready(
+                DrawingRequest.Draw(
+                    plan = plan.copy(keep = keep, durationMs = duration),
+                    persistent = keep,
+                    visibleMs = duration,
+                ),
+            )
+        }
+        is StyleDrawingAction -> DrawingActionPlan.Ready(
+            DrawingRequest.Style(
+                selector = action.selector,
+                color = action.color,
+                strokeWidth = action.strokeWidth,
+                animationSpeed = action.animationSpeed,
+                visibleMs = action.durationMs,
+            ),
+        )
+        is TransformDrawingAction -> DrawingActionPlan.Ready(
+            DrawingRequest.Transform(
+                selector = action.selector,
+                dx = action.dx,
+                dy = action.dy,
+                widthScale = action.widthScale,
+                heightScale = action.heightScale,
+            ),
+        )
+        is RemoveDrawingAction -> DrawingActionPlan.Ready(DrawingRequest.Remove(action.selector))
+        ClearDrawingsAction -> DrawingActionPlan.Ready(DrawingRequest.Clear(elementOnly = false))
+        ClearAnnotationsAction -> DrawingActionPlan.Ready(DrawingRequest.Clear(elementOnly = true))
+        UndoAnnotationAction -> DrawingActionPlan.Ready(DrawingRequest.Undo)
+        RedoAnnotationAction -> DrawingActionPlan.Ready(DrawingRequest.Redo)
+        StopDrawingAction -> DrawingActionPlan.Ready(DrawingRequest.Stop)
+        is KeepDrawingAction -> DrawingActionPlan.Ready(DrawingRequest.Keep(action.selector))
+        else -> DrawingActionPlan.Failed("unsupported", "Unsupported drawing action.")
+    }
+
+    private fun prepareAnnotation(
+        action: AnnotateElementAction,
+        snapshot: ScreenSnapshot,
+        autoAnnotationsAllowed: Boolean,
+        autoAnnotationReady: Boolean,
+        annotationDurationMs: Long,
+    ): DrawingActionPlan {
+        if (action.auto && !autoAnnotationsAllowed) {
+            return DrawingActionPlan.Skipped(
+                "auto_disabled",
+                "Automatic annotations are disabled in settings. Continue or finish the task.",
+            )
+        }
+        if (action.auto && !autoAnnotationReady) {
+            return DrawingActionPlan.Skipped(
+                "auto_limited",
+                "Automatic annotation skipped to keep annotations occasional. Continue or finish the task.",
+            )
+        }
+        val version = action.screenVersion
+        if (version != null && version != snapshot.version) {
+            return DrawingActionPlan.Failed(
+                "stale",
+                "screenVersion $version is stale; the latest observed version is ${snapshot.version}. No annotation was drawn.",
+            )
+        }
+        val sw = snapshot.screenWidth
+        val sh = snapshot.screenHeight
+        var rect: NormalizedRect? = null
+        var role = ""
+        var label = ""
+        var resourceShort = ""
+        val id = action.elementId
+        if (id != null) {
+            if (version == null) {
+                return DrawingActionPlan.Failed("invalid", "screen_version is required with element_id.")
+            }
+            val element = snapshot.element(id)
+                ?: return DrawingActionPlan.Failed(
+                    "missing_element",
+                    "Element $id is not present in screenVersion ${snapshot.version}. No annotation was drawn.",
+                )
+            if (element.bounds.isEmpty || sw <= 0 || sh <= 0) {
+                return DrawingActionPlan.Failed("not_visible", "Element $id has no visible bounds to annotate.")
+            }
+            rect = NormalizedRect(
+                element.bounds.left.toFloat() / sw * 1000f,
+                element.bounds.top.toFloat() / sh * 1000f,
+                element.bounds.right.toFloat() / sw * 1000f,
+                element.bounds.bottom.toFloat() / sh * 1000f,
+            ).normalized().clamped()
+            role = element.role
+            label = element.label
+            resourceShort = element.resourceShort
+        } else {
+            val query = action.targetLabel ?: action.targetText
+            if (query != null) {
+                if (version == null) {
+                    return DrawingActionPlan.Failed(
+                        "invalid", "screen_version is required with target_label or target_text.",
+                    )
+                }
+                val resolution = TextTargetResolver.resolve(snapshot, query, action.occurrence)
+                if (!resolution.ok) {
+                    if (action.auto) return DrawingActionPlan.Skipped(resolution.status, resolution.message)
+                    return DrawingActionPlan.Failed(resolution.status, resolution.message, resolution.toJson())
+                }
+                val match = resolution.match
+                    ?: return DrawingActionPlan.Failed("not_found", "The text target could not be located.")
+                rect = match.rect
+                val element = match.elementId?.let { snapshot.element(it) }
+                role = element?.role ?: match.role
+                label = element?.label ?: match.label
+                resourceShort = element?.resourceShort ?: match.resourceShort
+            } else {
+                rect = action.rect
+            }
+        }
+        val targetRect = rect
+            ?: return DrawingActionPlan.Failed("invalid", "element_id, target_label, target_text or rect is required.")
+        if (targetRect.width <= 0f || targetRect.height <= 0f) {
+            return DrawingActionPlan.Failed("invalid", "The annotation target has no visible area.")
+        }
+        val persistent = if (action.auto) false else action.keep
+        val visibleMs = when {
+            action.auto -> (action.durationMs ?: annotationDurationMs).coerceIn(1500L, 4000L)
+            action.keep -> null
+            else -> action.durationMs ?: annotationDurationMs
+        }
+        return DrawingActionPlan.Ready(
+            DrawingRequest.Annotate(
+                packageName = snapshot.packageName,
+                role = role,
+                label = label,
+                resourceShort = resourceShort,
+                rect = targetRect,
+                shape = action.shape,
+                text = action.text,
+                color = action.color,
+                strokeWidth = action.strokeWidth,
+                auto = action.auto,
+                persistent = persistent,
+                visibleMs = visibleMs,
+                animationSpeed = action.animationSpeed,
+            ),
+        )
     }
 }

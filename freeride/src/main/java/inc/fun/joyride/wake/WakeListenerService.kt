@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon
 import android.os.IBinder
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
+import inc.`fun`.joyride.agent.AgentSettings
 
 /** Microphone-only foreground service that keeps wake-word listening alive in the background. */
 class WakeListenerService : Service() {
@@ -40,7 +41,7 @@ class WakeListenerService : Service() {
         val notification = Notification.Builder(this, WakeEngine.CHANNEL_LISTENING)
             .setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(getString(R.string.wake_listening_title))
-            .setContentText(getString(R.string.wake_listening_text))
+            .setContentText(getString(R.string.wake_listening_text, AgentSettings.assistantName(this)))
             .setContentIntent(open)
             .setOngoing(true)
             .setShowWhen(false)

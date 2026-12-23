@@ -2,7 +2,7 @@ package inc.`fun`.joyride.agent.engine
 
 enum class AgentPhase {
     IDLE, CONNECTING, LISTENING, SPEAKING, OBSERVING, THINKING, ACTING, VERIFYING,
-    WAITING_CONFIRMATION, RECOVERING, FINISHING, DONE, ERROR,
+    WAITING_CONFIRMATION, RECOVERING, STOPPING, FINISHING, DONE, ERROR,
 }
 
 enum class StepStatus { PENDING, ACTIVE, DONE, FAILED, SKIPPED }
@@ -38,6 +38,7 @@ data class TaskProgress(
         AgentPhase.VERIFYING -> "Verifying"
         AgentPhase.WAITING_CONFIRMATION -> "Confirm"
         AgentPhase.RECOVERING -> "Recovering"
+        AgentPhase.STOPPING -> "Stopping"
         AgentPhase.FINISHING -> "Finishing"
         AgentPhase.DONE -> "Done"
         AgentPhase.ERROR -> "Stopped"
@@ -83,6 +84,7 @@ data class TaskProgress(
             AgentPhase.VERIFYING -> "Verifying"
             AgentPhase.WAITING_CONFIRMATION -> "Waiting for confirmation"
             AgentPhase.RECOVERING -> "Recovering"
+            AgentPhase.STOPPING -> "Stopping"
             AgentPhase.FINISHING -> "Finishing"
             AgentPhase.DONE -> "Done"
             AgentPhase.ERROR -> "Stopped"

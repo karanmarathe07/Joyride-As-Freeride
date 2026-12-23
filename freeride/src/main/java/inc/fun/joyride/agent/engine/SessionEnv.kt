@@ -1,8 +1,10 @@
 package inc.`fun`.joyride.agent.engine
 
 import android.content.Context
+import android.os.SystemClock
 import inc.`fun`.joyride.agent.ScreenCapture
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -25,13 +27,46 @@ internal class SessionEnv(
     val answerOnly: Boolean,
     private val scope: CoroutineScope,
 ) : AutoCloseable {
+    private val extras = ArrayList<AutoCloseable>()
+
     /** Voice barge-in or manual interruption while an action is being verified. */
     fun interruptForBargeIn() {
         interruption.interruptForced()
+        runCatching { ui.stopDrawing() }
         scope.launch { runCatching { controller.cancelGesture() } }
     }
 
+    /** Local “Stop <assistant>” recognition: stop drawing, automation and late model work. */
+    fun voiceStopped() {
+        interruptForBargeIn()
+        ui.phase("Stopping…")
+        runCatching {
+            ui.onProgress(TaskProgress(
+                phase = AgentPhase.STOPPING,
+                title = "Stopping",
+                detail = "Stopped by voice",
+                providerLabel = providerLabel,
+                live = live,
+                updatedAt = SystemClock.elapsedRealtime(),
+            ))
+        }
+        scope.launch {
+            delay(320)
+            ui.endSession("Stopped.")
+        }
+    }
+
+    fun register(closeable: AutoCloseable) {
+        synchronized(extras) { extras += closeable }
+    }
+
     override fun close() {
+        val closeList = synchronized(extras) {
+            val copy = extras.toList()
+            extras.clear()
+            copy
+        }
+        closeList.forEach { runCatching { it.close() } }
         runCatching { runtime.close() }
     }
 }

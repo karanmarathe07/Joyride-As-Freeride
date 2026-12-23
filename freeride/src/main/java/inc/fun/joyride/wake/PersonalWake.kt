@@ -15,8 +15,9 @@ internal object PersonalWake {
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { app.getSharedPreferences("wake_patterns", Context.MODE_PRIVATE) }
     private lateinit var app: Context
-    private var first: Pattern? = null
-    private var templates: Pair<Pattern, Pattern>? = null
+    private val enrollment = mutableListOf<Pattern>()
+    private val cues = listOf("normally", "quietly", "a little faster", "from farther away", "in your usual surroundings")
+    private var templates: List<Pattern>? = null
     private var matcher = PhraseMatcher()
     private var deadline = 0L
     private var ignoreUntil = 0L
@@ -34,20 +35,20 @@ internal object PersonalWake {
             return
         }
         fun read(key: String) = PhraseMatcher.unpack(Base64.decode(store.getString(key, ""), Base64.NO_WRAP))
-        templates = runCatching { read("a") to read("b") }.getOrNull()
+        templates = runCatching { if (store.contains("count")) (0 until store.getInt("count", 0).also { require(it == cues.size) }).map { read("sample$it") } else listOf(read("a"), read("b")) }.getOrNull()
     }
 
     @Synchronized fun begin() {
-        first = null
+        enrollment.clear()
         training = true
         matcher = PhraseMatcher()
         deadline = SystemClock.elapsedRealtime() + 20000
         ignoreUntil = SystemClock.elapsedRealtime() + 350
-        message = "1 of 2 · Say “Hey ${AgentSettings.assistantName(app)}” and pause."
+        message = "1 of ${cues.size} · Say “Hey ${AgentSettings.assistantName(app)}” and pause."
     }
 
     @Synchronized fun cancel() {
-        first = null
+        enrollment.clear()
         training = false
         message = ""
         matcher = PhraseMatcher()
@@ -77,24 +78,28 @@ internal object PersonalWake {
         }
         val phrase = matcher.accept(audio) ?: return false
         if (!training) {
-            val (a,b) = templates ?: return false
-            val threshold = (PhraseMatcher.distance(a,b) + .075f).coerceIn(.12f,.29f)
-            val distance = (PhraseMatcher.distance(a,phrase) + PhraseMatcher.distance(b,phrase)) / 2
+            val saved = templates ?: return false
+            val threshold = (PhraseMatcher.distance(saved[0],saved[1]) + .075f).coerceIn(.12f,.29f)
+            val distance = saved.map { PhraseMatcher.distance(it, phrase) }.sorted().take(2).average()
             return distance < threshold
         }
-        val previous = first
         ignoreUntil = now + 450
         deadline = now + 20000
-        if (previous == null) {
-            first = phrase
-            notifyUi("2 of 2 · Repeat “Hey ${AgentSettings.assistantName(app)}” and pause.")
-        } else if (PhraseMatcher.distance(previous, phrase) > .36f) {
-            notifyUi("The samples sounded different. Repeat the same phrase once more.")
+        if (enrollment.isNotEmpty() && enrollment.map { PhraseMatcher.distance(it, phrase) }.average() > .36) {
+            notifyUi("This sample sounded different. Repeat the same phrase.")
+            return false
+        }
+        enrollment.add(phrase)
+        if (enrollment.size < cues.size) {
+            notifyUi("${enrollment.size + 1} of ${cues.size} · Say the phrase ${cues[enrollment.size]} and pause.")
         } else {
-            fun encode(pattern: Pattern) = Base64.encodeToString(PhraseMatcher.pack(pattern), Base64.NO_WRAP)
-            templates = previous to phrase
-            store.edit().putString("name", AgentSettings.assistantName(app))
-                .putString("a", encode(previous)).putString("b", encode(phrase)).apply()
+            val saved = enrollment.toList()
+            val edit = store.edit().clear().putString("name", AgentSettings.assistantName(app)).putInt("count", saved.size)
+            saved.forEachIndexed { index, pattern ->
+                edit.putString("sample$index", Base64.encodeToString(PhraseMatcher.pack(pattern), Base64.NO_WRAP))
+            }
+            templates = saved
+            edit.apply()
             cancel()
             notifyUi("Voice learned. Say “Hey ${AgentSettings.assistantName(app)}” to start a session.")
         }

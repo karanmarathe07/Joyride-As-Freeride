@@ -14,6 +14,8 @@ import android.view.accessibility.*
 import android.view.inputmethod.EditorInfo
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.agent.AgentForeground
+import inc.`fun`.joyride.wake.WakeEngine
+import inc.`fun`.joyride.wake.WakeIsland
 
 class SkydiveWindows : AccessibilityService() {
     companion object {
@@ -23,14 +25,20 @@ class SkydiveWindows : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         MainActivity.update()
+        WakeEngine.syncIsland(this)
     }
     override fun onUnbind(intent: Intent): Boolean {
         dismissEndAlert()
         binding = null
         instance = null
+        WakeIsland.release()
         AgentForeground.active?.end()
         MainActivity.update()
         return super.onUnbind(intent)
+    }
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        WakeEngine.syncIsland(this)
     }
     override fun onInterrupt() { AgentForeground.active?.end() }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {

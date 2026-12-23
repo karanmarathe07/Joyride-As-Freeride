@@ -39,7 +39,7 @@ internal fun showIslandSettings(host: Activity) {
         addView(ScrollView(host).apply { addView(column) })
     }
     val phases = listOf(AgentPhase.LISTENING, AgentPhase.THINKING, AgentPhase.ACTING, AgentPhase.VERIFYING,
-        AgentPhase.SPEAKING, AgentPhase.RECOVERING, AgentPhase.DONE, AgentPhase.ERROR, AgentPhase.IDLE)
+        AgentPhase.SPEAKING, AgentPhase.RECOVERING, AgentPhase.STOPPING, AgentPhase.DONE, AgentPhase.ERROR, AgentPhase.IDLE)
     var index = 0
     var expanded = false
     fun draw() {

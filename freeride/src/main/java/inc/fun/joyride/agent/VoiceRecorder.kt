@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import inc.`fun`.joyride.wake.LocalStopDetected
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -21,11 +22,15 @@ object VoiceRecorder {
     private const val SPEECH_RMS = 1200.0
 
     @SuppressLint("MissingPermission")
-    internal suspend fun record(island: inc.`fun`.joyride.island.IslandSession): ByteArray = withContext(Dispatchers.IO) {
+    internal suspend fun record(
+        island: inc.`fun`.joyride.island.IslandSession,
+        captured: AudioRecord? = null,
+        onSamples: ((ShortArray, Int) -> Boolean)? = null,
+    ): ByteArray = withContext(Dispatchers.IO) {
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val samples = maxOf(min / 2, RATE / 10)
         val recorder = try {
-            AudioRecord.Builder()
+            captured ?: AudioRecord.Builder()
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
@@ -38,15 +43,17 @@ object VoiceRecorder {
         val shorts = ShortArray(samples)
         try {
             if (recorder.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("Microphone is not available.")
-            recorder.startRecording()
+            if (captured == null) recorder.startRecording()
             val start = System.currentTimeMillis()
             var speechAt = 0L
             var lastVoice = 0L
             while (true) {
                 coroutineContext.ensureActive()
                 val read = recorder.read(shorts, 0, shorts.size)
-                if (read <= 0) continue
+                check(read >= 0) { "Microphone disconnected." }
+                if (read == 0) continue
                 if (island.muted) { island.mic.value = -1; continue }
+                if (onSamples != null && onSamples(shorts, read)) throw LocalStopDetected()
                 val now = System.currentTimeMillis()
                 var sum = 0.0
                 var peak = 0.0
@@ -76,7 +83,7 @@ object VoiceRecorder {
         } finally {
             island.mic.value = -1
             runCatching { recorder.stop() }
-            runCatching { recorder.release() }
+            if (captured == null) runCatching { recorder.release() }
         }
         if (pcm.size() < RATE / 4) throw IllegalStateException("I didn't hear a command. Tap Start and speak.")
         wav(pcm.toByteArray())

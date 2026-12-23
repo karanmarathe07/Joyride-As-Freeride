@@ -216,14 +216,16 @@ class MainActivity : ComponentActivity() {
     internal fun consumeWakeTest() = ui.consumeWakeTest()
 
     internal fun onWakeDetected() {
-        if (!startSession() && !live && !pendingStart) WakeEngine.onSessionHalted(this)
+        if (AgentSettings.answerOnly(this) && canWakeStart()) {
+            startActivity(Intent(this, inc.`fun`.joyride.wake.VoiceQuestionActivity::class.java))
+        } else if (!startSession() && !live && !pendingStart) WakeEngine.onSessionHalted(this)
     }
 
     private fun handleWakeLaunch() {
         if (!wakeLaunch) return
         wakeLaunch = false
         if (WakeEngine.consumeWakeLaunch(this)) {
-            if (!startSession() && !live && !pendingStart) WakeEngine.onSessionHalted(this)
+            onWakeDetected()
             refresh()
         }
     }
@@ -238,6 +240,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible.value = this
+        WakeEngine.onPermissionsChanged(this)
         WakeEngine.onAppVisible(this)
         refresh()
         handleWakeLaunch()

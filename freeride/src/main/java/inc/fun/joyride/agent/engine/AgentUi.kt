@@ -1,5 +1,7 @@
 package inc.`fun`.joyride.agent.engine
 
+import inc.`fun`.joyride.draw.DrawingRequest
+import inc.`fun`.joyride.draw.DrawingResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +22,13 @@ interface AgentUi {
 
     /** Shows non-interactive guidance marks; returns true when the overlay accepted them. */
     fun showGuidance(action: GuidanceAction): Boolean
+
+    /** Applies a drawing/annotation request on the overlay layer. */
+    suspend fun draw(request: DrawingRequest): DrawingResult =
+        DrawingResult(false, "unavailable", "Drawing is not available.")
+
+    /** Stops an in-progress staged drawing after barge-in or a stop command. */
+    fun stopDrawing() {}
 }
 
 /** Monotonic counter bumped whenever the user or a barge-in interrupts the session. */

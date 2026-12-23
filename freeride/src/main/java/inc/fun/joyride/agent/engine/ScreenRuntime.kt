@@ -66,6 +66,7 @@ class ScreenRuntime(
     private var sequence = 0L
     private var ocrCacheFrame: Long = -1
     private var ocrCacheLines: List<OcrLine> = emptyList()
+    private var ocrCacheBlocks: List<OcrBlock> = emptyList()
     private var closed = false
     private val frameJob: Job = scope.launch {
         capture.frames.filterNotNull().collect {
@@ -135,19 +136,27 @@ class ScreenRuntime(
         val wantOcr = includeOcr == true || (includeOcr == null && OcrNormalizer.isSparse(base.snapshot))
         var ocrAttempted = false
         var lines = base.snapshot.ocrLines
+        var blocks = base.snapshot.ocrBlocks
         if (wantOcr && frame != null) {
             ocrAttempted = true
-            lines = if (ocrCacheFrame == frame.sequence) {
-                ocrCacheLines
+            if (ocrCacheFrame == frame.sequence) {
+                lines = ocrCacheLines
+                blocks = ocrCacheBlocks
             } else {
-                val raw = withTimeoutOrNull(1500) { ocr.recognize(frame.jpeg) } ?: emptyList()
-                val normalized = OcrNormalizer.normalize(raw, frame.width, frame.height)
+                val raw = withTimeoutOrNull(1500) { ocr.recognizeBlocks(frame.jpeg) } ?: emptyList()
+                val normalized = OcrNormalizer.normalizeBlocks(raw, frame.width, frame.height)
                 ocrCacheFrame = frame.sequence
-                ocrCacheLines = normalized
-                normalized
+                ocrCacheLines = normalized.lines
+                ocrCacheBlocks = normalized.blocks
+                lines = normalized.lines
+                blocks = normalized.blocks
             }
         }
-        val snapshot = if (lines.isNotEmpty()) base.snapshot.copy(ocrLines = lines) else base.snapshot
+        val snapshot = base.snapshot.copy(
+            ocrLines = if (lines.isNotEmpty()) lines else base.snapshot.ocrLines,
+            ocrBlocks = if (blocks.isNotEmpty()) blocks else base.snapshot.ocrBlocks,
+            frameId = frame?.let { "${it.sequence}:${it.width}x${it.height}" }.orEmpty(),
+        )
         val hints = AppKnowledge.promptHints(context, snapshot.packageName, snapshot.permissionDialog)
         val result = ScreenState(
             captured = CapturedScreen(snapshot, base.nodes),

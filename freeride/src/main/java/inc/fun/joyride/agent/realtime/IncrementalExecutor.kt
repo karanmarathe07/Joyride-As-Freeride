@@ -2,6 +2,7 @@ package inc.`fun`.joyride.agent.realtime
 
 import android.os.SystemClock
 import android.util.Log
+import inc.`fun`.joyride.agent.AgentSettings
 import inc.`fun`.joyride.agent.engine.ActionExecutor
 import inc.`fun`.joyride.agent.engine.AgentAction
 import inc.`fun`.joyride.agent.engine.AppResolution
@@ -20,6 +21,7 @@ import inc.`fun`.joyride.agent.engine.TypeTextAction
 import inc.`fun`.joyride.agent.engine.UiElement
 import inc.`fun`.joyride.agent.engine.VerificationPolicy
 import inc.`fun`.joyride.agent.engine.actionName
+import inc.`fun`.joyride.wake.WakeNames
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -40,6 +42,7 @@ internal class IncrementalExecutor(
     private val scope: CoroutineScope,
     private val toolMutex: Mutex,
     private val onStopRequested: () -> Unit,
+    private val onVoiceStop: () -> Unit = {},
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     companion object {
@@ -81,7 +84,10 @@ internal class IncrementalExecutor(
             is AppResolution.Error -> LocalCommandParser.normalizeArg(raw)
         }
     }
-    private val tracker = IncrementalIntentTracker(clock, canonicalApp)
+    private val tracker = IncrementalIntentTracker(
+        clock, canonicalApp,
+        assistantName = { AgentSettings.assistantName(env.context) },
+    )
     private val lock = Any()
     private val pendingRetries = ArrayList<PendingRetry>()
     private val refreshInFlight = AtomicBoolean(false)
@@ -118,6 +124,19 @@ internal class IncrementalExecutor(
 
     fun onInterrupted() {
         tracker.onInterrupted()
+    }
+
+    /** Local on-device stop: cancel queued local work and block late cloud calls. */
+    fun onHardStop() {
+        synchronized(lock) { pendingRetries.clear() }
+        tracker.forceStop(clock())
+        RealtimeMetrics.onStop()
+        Log.i(TAG, "local VOICE STOP: cancelled queued work and blocked late cloud calls")
+    }
+
+    /** A new user command after a local stop allows fresh tool calls again. */
+    fun clearStop() {
+        tracker.clearStop()
     }
 
     // ------------------------------------------------------------------ cloud tool-call hooks
@@ -181,6 +200,11 @@ internal class IncrementalExecutor(
             synchronized(lock) { pendingRetries.clear() }
             RealtimeMetrics.onStop()
             onStopRequested()
+            val assistant = AgentSettings.assistantName(env.context)
+            if (update.commits.any { it.intent.kind == LocalIntentKind.STOP && WakeNames.isStopUtterance(it.clause, assistant) }) {
+                Log.i(TAG, "local STOP phrase: ending the task")
+                onVoiceStop()
+            }
             Log.i(TAG, "local STOP: cancelled pending work and interrupted current actions")
         } else if (update.paused) {
             synchronized(lock) { pendingRetries.clear() }

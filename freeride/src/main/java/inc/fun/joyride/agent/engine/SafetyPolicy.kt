@@ -78,7 +78,11 @@ object SafetyPolicy {
             is PressKeyAction -> classifyKey(action, snapshot, profile)
             is OpenAppAction -> PolicyDecision.Allow
             is ScrollAction, is SwipeAction, is WaitAction, is ReadScreenAction,
-            is GuidanceAction, is PlanAction, is FinishAction -> PolicyDecision.Allow
+            is GuidanceAction, is PlanAction, is FinishAction,
+            is AnnotateElementAction, is DrawShapeAction, is DrawDiagramAction,
+            is StyleDrawingAction, is TransformDrawingAction, is RemoveDrawingAction,
+            is ClearDrawingsAction, is ClearAnnotationsAction, is UndoAnnotationAction,
+            is RedoAnnotationAction, is StopDrawingAction, is KeepDrawingAction -> PolicyDecision.Allow
         }
     }
 

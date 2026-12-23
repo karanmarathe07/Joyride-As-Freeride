@@ -134,6 +134,29 @@ class IncrementalIntentTrackerTest {
         assertEquals(ClaimDecision.PROCEED, tracker.claim("open_app|youtube", 2_100))
     }
 
+    @Test fun stopFreeRideAndCustomNameAreLocalStopCommands() {
+        assertTrue(partial("Stop FreeRide", 1_000).stop)
+        assertTrue(final("stop free ride", 2_000).stop)
+        val nova = IncrementalIntentTracker({ now }, assistantName = { "Nova" })
+        now = 1_000
+        assertTrue(nova.onFinal("Stop Nova", 1_000).stop)
+        assertFalse(LocalCommandParser.parseClause("stop the music", "Nova") is ClauseParse.Command)
+    }
+
+    @Test fun localVoiceStopBlocksLateCloudCallsUntilNewCommand() {
+        tracker.forceStop(1_000)
+        assertEquals(ClaimDecision.BLOCKED, tracker.claim("open_app|youtube", 1_100))
+        tracker.clearStop()
+        assertEquals(ClaimDecision.PROCEED, tracker.claim("open_app|youtube", 1_200))
+        tracker.forceStop(1_300)
+        assertEquals(ClaimDecision.BLOCKED, tracker.claim("open_app|youtube", 1_400))
+        now = 2_000
+        val update = tracker.onPartial("open YouTube", 2_000)
+        assertEquals(listOf("open_app|youtube"), fingerprints(tick(2_400)))
+        assertEquals(ClaimDecision.PROCEED, tracker.claim("open_app|youtube", 2_500))
+        assertTrue(update.commits.isEmpty())
+    }
+
     @Test fun waitPausesUntilResume() {
         assertTrue(partial("wait", 1_000).paused)
         assertEquals(ClaimDecision.PAUSED, tracker.claim("open_app|youtube", 1_100))

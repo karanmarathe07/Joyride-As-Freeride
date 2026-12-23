@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.agent.AgentForeground
@@ -54,21 +53,33 @@ object WakeEngine : WakePort {
         init(context)
         val c = coordinator ?: return WakeUi(false, "", true)
         val live = AgentForeground.active != null
+        val permissions = hasWakePermissions(app)
         val message = when {
             !c.wanted -> notice
+            c.sessionFlow -> app.getString(R.string.wake_status_session)
+            c.blockedByPermission || !permissions ->
+                notice.ifEmpty { app.getString(R.string.wake_permission_needed, AgentSettings.assistantName(app)) }
             c.listening && sherpa.noSignal -> "No microphone signal. Check Android microphone access and close other recording apps."
             c.listening && !sherpa.ready -> app.getString(R.string.wake_status_starting)
             c.listening -> app.getString(R.string.wake_status_listening, AgentSettings.assistantName(app))
             c.serviceStarting -> app.getString(R.string.wake_status_starting)
-            c.sessionFlow -> app.getString(R.string.wake_status_session)
             c.pendingWake -> app.getString(R.string.wake_status_prompt)
-            c.blockedByPermission || !hasWakePermissions(app) ->
-                notice.ifEmpty { app.getString(R.string.wake_permission_needed, AgentSettings.assistantName(app)) }
+            c.paused || c.needsReopen -> app.getString(R.string.wake_listener_unavailable)
             else -> app.getString(R.string.wake_status_resume, AgentSettings.assistantName(app))
         }
-        val checked = c.wanted && !c.blockedByPermission &&
+        val checked = c.wanted && !c.blockedByPermission && permissions &&
             (c.listening || c.serviceStarting || c.sessionFlow || c.pendingWake)
         return WakeUi(checked, message, !live)
+    }
+
+    internal fun permissionSummary(context: Context): String {
+        init(context)
+        val mic = app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val notifications = android.os.Build.VERSION.SDK_INT < 33 ||
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val restricted = app.getSystemService(android.app.ActivityManager::class.java).isBackgroundRestricted
+        return "Microphone: ${if (mic) "allowed" else "denied"} · Notifications: ${if (notifications) "allowed" else "denied"}" +
+            "\nBackground restricted: ${if (restricted) "yes" else "no"} · Detector: ${if (isReady()) "ready" else "inactive or starting"}"
     }
 
     fun reloadName() {
@@ -89,6 +100,7 @@ object WakeEngine : WakePort {
         notice = ""
         PersonalWake.cancel()
         coordinator?.disable()
+        WakeIsland.release()
     }
 
     fun permissionDenied(context: Context, micGranted: Boolean, notificationsGranted: Boolean) {
@@ -98,6 +110,14 @@ object WakeEngine : WakePort {
             !notificationsGranted -> app.getString(R.string.wake_permission_notifications)
             else -> ""
         }
+        MainActivity.update()
+        syncIslandNow()
+    }
+
+    fun onPermissionsChanged(context: Context) {
+        init(context)
+        val c = coordinator ?: return
+        if (c.wanted && !hasWakePermissions(app)) c.onPermissionsLost()
         MainActivity.update()
     }
 
@@ -151,6 +171,8 @@ object WakeEngine : WakePort {
 
     override fun hasPermissions(): Boolean = hasWakePermissions(app)
 
+    override fun shouldReturnToWake(): Boolean = AgentSettings.wakeReturn(app)
+
     override fun isForeground(): Boolean {
         val activity = MainActivity.visible.value ?: return false
         if (!activity.canWakeStart()) return false
@@ -167,10 +189,38 @@ object WakeEngine : WakePort {
 
     override fun consumeTest() = MainActivity.visible.value?.consumeWakeTest() == true
 
-    override fun playWakeChime() = WakeSounds.chime(app)
+    private var commandRecorder: android.media.AudioRecord? = null
+    internal fun claimCommandRecorder() = commandRecorder.also { commandRecorder = null }
+
+    override fun prepareCommandCapture() {
+        if (!AgentSettings.answerOnly(app)) return
+        val mic = sherpa.takeDetectedRecorder() ?: return
+        commandRecorder = mic
+        main.postDelayed({
+            if (commandRecorder === mic) {
+                commandRecorder = null
+                mic.release()
+            }
+        }, 1000)
+    }
+
+    override fun playWakeChime() {
+        if (AgentSettings.wakeAckSound(app)) WakeSounds.chime(app)
+    }
 
     override fun enterSessionFlow() {
         MainActivity.visible.value?.onWakeDetected()
+    }
+
+    override fun invokeBackgroundAssistant(): Boolean {
+        val assistant = AssistantService.active ?: return false
+        if (!AgentSettings.answerOnly(app) || app.getSystemService(KeyguardManager::class.java).isDeviceLocked ||
+            !app.getSystemService(PowerManager::class.java).isInteractive) return false
+        return try {
+            assistant.showSession(null, 0)
+            prepareCommandCapture()
+            true
+        } catch (_: RuntimeException) { false }
     }
 
     override fun showWakeNotification() {
@@ -220,6 +270,7 @@ object WakeEngine : WakePort {
     override fun stateChanged() {
         if (coordinator?.listening == true) notice = ""
         MainActivity.update()
+        syncIslandNow()
     }
 
     internal fun hasWakePermissions(context: Context): Boolean {
@@ -229,6 +280,29 @@ object WakeEngine : WakePort {
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
         return mic && notifications
+    }
+
+    /** Keeps the small wake status pill in sync with the accessibility overlay when connected. */
+    internal fun syncIsland(context: Context) {
+        init(context)
+        syncIslandNow()
+    }
+
+    private fun syncIslandNow() {
+        if (!::app.isInitialized) return
+        if (Looper.myLooper() == Looper.getMainLooper()) WakeIsland.sync(app, islandLabel())
+        else main.post { if (::app.isInitialized) WakeIsland.sync(app, islandLabel()) }
+    }
+
+    private fun islandLabel(): String? {
+        val c = coordinator ?: return null
+        if (AgentForeground.active != null || c.sessionFlow) return null
+        if (!c.wanted) return if (notice.isNotBlank()) "Wake listener unavailable" else null
+        if (c.blockedByPermission || !hasWakePermissions(app)) return "Wake listener unavailable"
+        if (c.listening && sherpa.noSignal) return "Wake listener unavailable"
+        if (c.pendingWake || (c.listening && sherpa.ready)) return "Waiting for wake word"
+        if (c.paused || c.needsReopen) return "Wake listener unavailable"
+        return "Starting listener…"
     }
 
     /** Detector callbacks arrive on its audio thread. Move them to the main thread before state changes. */

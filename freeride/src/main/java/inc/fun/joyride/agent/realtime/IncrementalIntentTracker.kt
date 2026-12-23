@@ -48,6 +48,7 @@ class IncrementalIntentTracker(
     private val clock: () -> Long,
     private val canonicalApp: (String) -> String = { LocalCommandParser.normalizeArg(it) },
     private val supersedeTtlMs: Long = 45_000L,
+    private val assistantName: () -> String = { "Freeride" },
 ) {
     private data class Pending(
         val clause: String,
@@ -120,6 +121,18 @@ class IncrementalIntentTracker(
 
     fun onInterrupted() {
         pending = null
+    }
+
+    /** Local voice stop: block cloud calls from the stopped task until a new command arrives. */
+    fun forceStop(now: Long = clock()) {
+        pending = null
+        paused = false
+        stopBlocked = true
+        supersededAt.entries.removeIf { now - it.value >= supersedeTtlMs }
+    }
+
+    fun clearStop() {
+        stopBlocked = false
     }
 
     fun onTurnComplete(now: Long = clock()) {
@@ -232,7 +245,7 @@ class IncrementalIntentTracker(
         clauses.forEachIndexed { index, clause ->
             val clauseText = clause.trim()
             if (clauseText.isEmpty()) return@forEachIndexed
-            when (val parsed = LocalCommandParser.parseClause(clauseText)) {
+            when (val parsed = LocalCommandParser.parseClause(clauseText, assistantName())) {
                 is ClauseParse.Ignored -> Unit
                 is ClauseParse.Negated -> {
                     val fp = LocalCommandParser.fingerprintOf(parsed.intent, canonicalApp)
@@ -389,7 +402,7 @@ class IncrementalIntentTracker(
     }
 
     private fun fingerprintForClause(clause: String): String? =
-        when (val parsed = LocalCommandParser.parseClause(clause)) {
+        when (val parsed = LocalCommandParser.parseClause(clause, assistantName())) {
             is ClauseParse.Command -> LocalCommandParser.fingerprintOf(parsed.intent, canonicalApp)
             is ClauseParse.Negated -> LocalCommandParser.fingerprintOf(parsed.intent, canonicalApp)
             is ClauseParse.Ignored -> null

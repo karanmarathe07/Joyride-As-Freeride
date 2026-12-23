@@ -38,6 +38,7 @@ android {
 dependencies {
     implementation("androidx.activity:activity:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("androidx.javascriptengine:javascriptengine:1.1.1")
     implementation(files("libs/sherpa-onnx-2.0.4-arm64.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")

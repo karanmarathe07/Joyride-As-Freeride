@@ -173,7 +173,7 @@ internal class LiveIsland(private val context: Context, private val layer: Frame
         capsule.render(p, settings, expanded, session.paused.value, session.muted,recent)
         val compact = when (p.phase) {
             AgentPhase.IDLE,AgentPhase.DONE -> 88
-            AgentPhase.SPEAKING,AgentPhase.LISTENING -> 142
+            AgentPhase.SPEAKING,AgentPhase.LISTENING,AgentPhase.STOPPING -> 142
             else -> 174
         }
         val w = if (expanded) ((right-left)*.91f).toInt() else

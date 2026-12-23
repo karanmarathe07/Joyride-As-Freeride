@@ -1,5 +1,6 @@
 package inc.`fun`.joyride
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -371,6 +372,50 @@ internal class FreerideUi(
         put(label("A Continue session button appears 30 seconds before time runs out. Live reconnects automatically after temporary connection drops.", 14))
         val only = answerSwitch()
         put(only, 18)
+        put(label("Drawings", 18, ink), 28)
+        val autoDraw = Switch(host).apply {
+            text = "Automatic annotations"
+            textSize = 16f
+            minimumHeight = host.dp(52)
+            switchPadding = host.dp(12)
+            setTextColor(ink)
+            isChecked = AgentSettings.autoAnnotate(host)
+            setOnCheckedChangeListener { _, on -> AgentSettings.setAutoAnnotate(host, on) }
+        }
+        put(autoDraw)
+        put(label("Freeride may add brief, subtle annotations when they help explain the screen. Explicit drawing requests always work.", 14))
+        fun choice(title: String, current: Int, values: List<Int>, unit: String, save: (Int) -> Unit) {
+            var selected = current
+            val button = host.pill("$title: $selected$unit", false) {}
+            button.setOnClickListener {
+                AlertDialog.Builder(host).setTitle(title)
+                    .setSingleChoiceItems(values.map { "$it$unit" }.toTypedArray(), values.indexOf(selected)) { dialog, i ->
+                        selected = values[i]
+                        button.text = "$title: $selected$unit"
+                        save(selected)
+                        dialog.dismiss()
+                    }.show()
+            }
+            put(button)
+        }
+        val colors = AgentSettings.drawingColors
+        var selectedColor = AgentSettings.drawingColor(host)
+        val colorButton = host.pill("Drawing colour: ${selectedColor.replaceFirstChar { it.uppercase() }}", false) {}
+        colorButton.setOnClickListener {
+            AlertDialog.Builder(host).setTitle("Drawing colour")
+                .setSingleChoiceItems(colors.map { it.replaceFirstChar { c -> c.uppercase() } }.toTypedArray(), colors.indexOf(selectedColor)) { dialog, i ->
+                    selectedColor = colors[i]
+                    AgentSettings.setDrawingColor(host, selectedColor)
+                    colorButton.text = "Drawing colour: ${selectedColor.replaceFirstChar { it.uppercase() }}"
+                    dialog.dismiss()
+                }.show()
+        }
+        put(colorButton)
+        choice("Stroke width", AgentSettings.drawingWidth(host), AgentSettings.drawingWidths, "") { AgentSettings.setDrawingWidth(host, it) }
+        choice("Animation speed", AgentSettings.drawingSpeed(host), AgentSettings.drawingSpeeds, "%") { AgentSettings.setDrawingSpeed(host, it) }
+        choice("Annotation duration", AgentSettings.annotationDurationSeconds(host), AgentSettings.annotationDurations, "s") {
+            AgentSettings.setAnnotationDurationSeconds(host, it)
+        }
         put(label("During sessions, screen content and voice go to your provider. Gemini Live streams both continuously.", 14))
         space()
         put(host.pill(if (setup) "Continue" else "Save settings") {
@@ -422,12 +467,20 @@ internal class FreerideUi(
 
     private fun LinearLayout.wake() {
         val listen = wakeSwitch()
+        val role = host.getSystemService(android.app.role.RoleManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 31 && role.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+            put(host.pill("Set FreeRide as default assistant") {
+                host.startActivityForResult(role.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT), 10)
+            })
+        }
         put(label("Assistant name", 16, ink), 26)
         val name = field("For example, Nova", AgentSettings.assistantName(host), false).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         }
         put(name)
         put(label("Use one or two English words. A distinctive name with several syllables works best. Your assistant will remember this name.", 14))
+        val phrases = label("", 14)
+        put(phrases, 8)
         val save = host.pill("Save name") {
             val value = name.text.toString().trim().split(Regex("\\s+")).joinToString(" ")
             if (!WakeNames.valid(value)) {
@@ -436,16 +489,60 @@ internal class FreerideUi(
                 if (AgentSettings.assistantName(host) != value) PersonalWake.forget()
                 AgentSettings.setAssistantName(host, value)
                 testing = false
-                testResult = "Saved. Say “Hey $value”."
+                testResult = "Saved. Say “Hey $value” or “Stop $value” during a task."
+                phrases.text = "Wake phrase: “Hey $value” · Stop phrase: “Stop $value”"
                 host.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(name.windowToken, 0)
                 name.clearFocus()
                 WakeEngine.reloadName()
             }
         }
         put(save)
+        put(label("Wake-word sensitivity", 15, ink), 20)
+        val levels = AgentSettings.wakeSensitivities
+        var sensitivity = AgentSettings.wakeSensitivity(host)
+        fun levelLabel(value: String) = value.replaceFirstChar { it.uppercase() }
+        val sensitivityButton = host.pill("Sensitivity: ${levelLabel(sensitivity)}", false) {}
+        sensitivityButton.setOnClickListener {
+            AlertDialog.Builder(host).setTitle("Wake-word sensitivity")
+                .setSingleChoiceItems(levels.map(::levelLabel).toTypedArray(), levels.indexOf(sensitivity)) { dialog, i ->
+                    sensitivity = levels[i]
+                    sensitivityButton.text = "Sensitivity: ${levelLabel(sensitivity)}"
+                    AgentSettings.setWakeSensitivity(host, sensitivity)
+                    testing = false
+                    testResult = "Sensitivity saved."
+                    WakeEngine.reloadName()
+                    dialog.dismiss()
+                    refresh()
+                }.show()
+        }
+        put(sensitivityButton)
+        put(label("Low needs clearer speech and ignores more noise. High reacts more easily to quiet or distant speech.", 14))
+        val ackSound = Switch(host).apply {
+            text = "Acknowledgement sound"
+            textSize = 16f
+            minimumHeight = host.dp(52)
+            switchPadding = host.dp(12)
+            setTextColor(ink)
+            isChecked = AgentSettings.wakeAckSound(host)
+            setOnCheckedChangeListener { _, on -> AgentSettings.setWakeAckSound(host, on) }
+        }
+        put(ackSound, 18)
+        val returnToWake = Switch(host).apply {
+            text = "Return to wake word after a task"
+            textSize = 16f
+            minimumHeight = host.dp(52)
+            switchPadding = host.dp(12)
+            setTextColor(ink)
+            isChecked = AgentSettings.wakeReturn(host)
+            setOnCheckedChangeListener { _, on -> AgentSettings.setWakeReturn(host, on) }
+        }
+        put(returnToWake)
+        put(label("When on, listening for the wake word resumes after a stopped or ended task where Android allows it. When off, wake listening stays off after a session.", 14))
         put(listen, 20)
         val info = label("")
         put(info)
+        val permissionInfo = label("", 14)
+        put(permissionInfo, 4)
         val meter = VoiceBars(host)
         put(meter, 10, 60, 28)
         val result = label("", 16, accent).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
@@ -475,8 +572,8 @@ internal class FreerideUi(
             refresh()
         }
         put(forget)
-        put(label("Teach your phrase twice. Only sound patterns stay on this phone. Tap Forget voice or change the name to remove them. Normal listening resumes automatically after training.", 14))
-        put(label("Say the phrase to start a session. Approve Android screen sharing when prompted. If Freeride is in the background, tap the wake notification first.", 14))
+        put(label("Teach your phrase with five examples. Only sound patterns stay on this phone. Tap Forget voice or change the name to remove them. Normal listening resumes automatically after training.", 14))
+        put(label("Say the phrase to start a session. Approve Android screen sharing when prompted. If Freeride is in the background, tap the wake notification first. Say “Stop ${AgentSettings.assistantName(host)}” during a task to stop it. Wake and stop phrases are detected on this phone, without sending idle background audio to Gemini.", 14))
         update = { live, pending, _ ->
             val state = WakeEngine.ui(host)
             val saved = AgentSettings.assistantName(host)
@@ -485,6 +582,9 @@ internal class FreerideUi(
             listen.isEnabled = state.canToggle && !live && !pending
             save.isEnabled = !live && !pending
             info.text = state.message.ifBlank { "Wake word is off" }
+            permissionInfo.text = WakeEngine.permissionSummary(host) + "\nDefault assistant: " +
+                (if (role.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) "FreeRide" else "Other or none")
+            phrases.text = "Wake phrase: “Hey $saved” · Stop phrase: “Stop $saved”"
             if (!state.checked) testing = false
             meter.visibility = if (WakeEngine.isReady()) View.VISIBLE else View.GONE
             test.isEnabled = WakeEngine.isReady() && !live && !pending

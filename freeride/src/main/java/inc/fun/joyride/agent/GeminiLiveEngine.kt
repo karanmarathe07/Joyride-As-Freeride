@@ -21,6 +21,9 @@ import inc.`fun`.joyride.agent.engine.LiveFunctionResponse
 import inc.`fun`.joyride.agent.engine.LiveProtocol
 import inc.`fun`.joyride.agent.engine.ParseResult
 import inc.`fun`.joyride.agent.engine.SessionEnv
+import inc.`fun`.joyride.wake.StopStream
+import inc.`fun`.joyride.wake.WakeNames
+import inc.`fun`.joyride.wake.WakeTuning
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,6 +84,7 @@ internal class GeminiLiveEngine(
         class Message(val json: JSONObject) : Event()
         class Closed(val text: String?, val retryable: Boolean = true) : Event()
         class Failed(val text: String, val retryable: Boolean = false) : Event()
+        object LocalStop : Event()
     }
 
     private enum class ConnectionResult { END, RETRY, FATAL }
@@ -146,7 +150,10 @@ internal class GeminiLiveEngine(
         ui.phase("Connecting to Gemini Live…")
         emit(AgentPhase.CONNECTING, "Connecting to Gemini Live", "Connecting")
 
-        val prompt = liveSystemPrompt(env.answerOnly, env.installedApps, AgentSettings.assistantName(env.context))
+        val prompt = liveSystemPrompt(
+            env.answerOnly, env.installedApps, AgentSettings.assistantName(env.context),
+            AgentSettings.autoAnnotate(env.context),
+        )
         val resumed = continuity.handle != null
         val fallback = if (resumed) "" else continuity.context()
         val setup = LiveProtocol.setupMessage(model, prompt + fallback, continuity.handle)
@@ -177,7 +184,7 @@ internal class GeminiLiveEngine(
                             if (!retryableSetup) ui.fail(event.text ?: "Gemini Live closed during setup.")
                             return@withTimeoutOrNull false
                         }
-                        is Event.Message, Event.Open -> Unit
+                        is Event.Message, Event.Open, Event.LocalStop -> Unit
                     }
                 }
                 @Suppress("UNREACHABLE_CODE")
@@ -228,6 +235,13 @@ internal class GeminiLiveEngine(
                         Log.w(IncrementalExecutor.TAG, "session_ready capture failed: ${e.javaClass.simpleName}")
                     }
                 }
+                val assistantName = AgentSettings.assistantName(env.context)
+                val stopTuning = WakeTuning.forSensitivity(AgentSettings.wakeSensitivity(env.context))
+                val stopStream = withContext(Dispatchers.IO) {
+                    runCatching { StopStream(env.context.assets, assistantName, stopTuning) }
+                        .onFailure { Log.w(IncrementalExecutor.TAG, "voice stop model unavailable: ${it.javaClass.simpleName}") }
+                        .getOrNull()
+                }
                 val player = LiveAudioPlayer(env.island)
                 player.start(this)
                 val streamer = VideoStreamer(socket)
@@ -239,6 +253,7 @@ internal class GeminiLiveEngine(
                         player.flush()
                         env.interruptForBargeIn()
                     },
+                    onVoiceStop = { events.trySend(Event.LocalStop) },
                 )
                 val realtimeTicker = launch {
                     while (isActive) {
@@ -247,11 +262,12 @@ internal class GeminiLiveEngine(
                         local.onTick()
                     }
                 }
-                val audioJob = launch(Dispatchers.IO) { streamAudio(socket, events) }
+                val audioJob = launch(Dispatchers.IO) { streamAudio(socket, events, player, stopStream) }
                 val videoJob = launch(Dispatchers.IO) { streamVideoFrames(streamer) }
                 val cancelled: MutableSet<String> = Collections.synchronizedSet(HashSet())
                 val toolJobs = Collections.synchronizedList(ArrayList<Job>())
                 val pendingTools = AtomicInteger(0)
+                val stoppedTask = AtomicBoolean(false)
                 val inputText = StringBuilder()
                 val outputText = StringBuilder()
                 var lastUserTextAt = 0L
@@ -270,6 +286,15 @@ internal class GeminiLiveEngine(
                             for (call in calls) {
                                 if (cancelled.contains(call.id)) continue
                                 toolMutex.withLock {
+                                    if (stoppedTask.get()) {
+                                        val stopped = JSONObject().put("ok", false)
+                                            .put("status", "stopped_by_user")
+                                            .put("message", "The user stopped this task locally. Do not perform this action; wait for a new command.")
+                                            .put("action", call.name)
+                                        continuity.rememberResponse(call.id, stopped)
+                                        socket.send(LiveProtocol.toolResponse(listOf(LiveFunctionResponse(call.id, call.name, stopped))).toString())
+                                        return@withLock
+                                    }
                                     if (cancelled.contains(call.id)) return@withLock
                                     val cached = continuity.responses[call.id]
                                     val payload: JSONObject = if (cached != null) {
@@ -350,6 +375,21 @@ internal class GeminiLiveEngine(
                     toolJobs.add(job)
                 }
 
+                fun handleLocalStop() {
+                    if (!stoppedTask.compareAndSet(false, true)) return
+                    Log.i(IncrementalExecutor.TAG, "local VOICE STOP detected")
+                    player.flush()
+                    local.onHardStop()
+                    env.memory.startNextTask("Stopped")
+                    inputText.setLength(0)
+                    outputText.setLength(0)
+                    lastUserTextAt = 0L
+                    turnHadAudio = false
+                    finishRequestedAt.set(0L)
+                    finishTurnComplete.set(false)
+                    env.voiceStopped()
+                }
+
                 try {
                     loop@ while (currentCoroutineContext().isActive) {
                         val now = SystemClock.elapsedRealtime()
@@ -375,6 +415,7 @@ internal class GeminiLiveEngine(
                         val event = withTimeoutOrNull(100L) { events.receive() } ?: continue@loop
                         when (event) {
                             Event.Open, is Event.SetupDone -> Unit
+                            Event.LocalStop -> handleLocalStop()
                             is Event.Failed -> {
                                 reconnect = event.retryable
                                 if (!reconnect) {
@@ -398,7 +439,7 @@ internal class GeminiLiveEngine(
                                     val seconds = it.optString("timeLeft").removeSuffix("s").toDoubleOrNull() ?: 5.0
                                     rotateAt = SystemClock.elapsedRealtime() + ((seconds - 2).coerceAtLeast(0.0) * 1000).toLong()
                                 }
-                                if (LiveProtocol.isInterrupted(msg)) {
+                                if (LiveProtocol.isInterrupted(msg) && !stoppedTask.get()) {
                                     Log.i(IncrementalExecutor.TAG, "model interrupted (barge-in)")
                                     player.flush()
                                     local.onInterrupted()
@@ -419,7 +460,19 @@ internal class GeminiLiveEngine(
                                     }
                                     lastUserTextAt = t
                                     inputText.append(inText)
-                                    val heard = inputText.toString().trim()
+                                    var heard = inputText.toString().trim()
+                                    if (stoppedTask.get()) {
+                                        if (heard.isNotEmpty() && !WakeNames.isStopUtterance(heard, assistantName)) {
+                                            stoppedTask.set(false)
+                                            local.clearStop()
+                                        } else {
+                                            if (WakeNames.isStopUtterance(heard, assistantName)) {
+                                                inputText.setLength(0)
+                                                lastUserTextAt = 0L
+                                            }
+                                            heard = ""
+                                        }
+                                    }
                                     if (heard.isNotEmpty()) {
                                         env.memory.setObjective(heard)
                                         ui.phase("Heard: ${heard.take(90)}")
@@ -429,23 +482,25 @@ internal class GeminiLiveEngine(
                                         local.onPartial(heard)
                                     }
                                 }
-                                for (b64 in LiveProtocol.audioChunks(msg)) {
-                                    val pcm = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
-                                        ?: continue
-                                    if (pcm.isNotEmpty()) {
-                                        if (!turnHadAudio) emit(AgentPhase.SPEAKING, "", "Speaking")
-                                        player.enqueue(pcm)
-                                        turnHadAudio = true
+                                if (!stoppedTask.get()) {
+                                    for (b64 in LiveProtocol.audioChunks(msg)) {
+                                        val pcm = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                                            ?: continue
+                                        if (pcm.isNotEmpty()) {
+                                            if (!turnHadAudio) emit(AgentPhase.SPEAKING, "", "Speaking")
+                                            player.enqueue(pcm)
+                                            turnHadAudio = true
+                                        }
                                     }
+                                    val outText = LiveProtocol.outputTranscript(msg)
+                                    if (outText.isNotEmpty()) outputText.append(outText)
+                                    val textPart = LiveProtocol.textParts(msg)
+                                    if (textPart.isNotEmpty()) outputText.append(textPart)
                                 }
-                                val outText = LiveProtocol.outputTranscript(msg)
-                                if (outText.isNotEmpty()) outputText.append(outText)
-                                val textPart = LiveProtocol.textParts(msg)
-                                if (textPart.isNotEmpty()) outputText.append(textPart)
 
                                 val calls = LiveProtocol.toolCalls(msg)
                                 if (calls.isNotEmpty()) {
-                                    if (hardStopAt.get() <= 0L) ui.phase("Working…")
+                                    if (hardStopAt.get() <= 0L && !stoppedTask.get()) ui.phase("Working…")
                                     handleToolCalls(calls)
                                 }
                                 val cancelledNow = LiveProtocol.cancelledIds(msg)
@@ -454,30 +509,36 @@ internal class GeminiLiveEngine(
                                     if (calls.isEmpty()) ui.phase("Listening…")
                                 }
                                 if (LiveProtocol.isTurnComplete(msg)) {
-                                    val finalHeard = inputText.toString().trim()
-                                    Log.i(IncrementalExecutor.TAG, "turnComplete heard=\"${finalHeard.take(100)}\"")
-                                    local.onFinal(finalHeard)
-                                    local.onTurnComplete()
-                                    continuity.record("user", inputText.toString())
-                                    inputText.setLength(0)
-                                    val spoken = outputText.toString().trim()
-                                    continuity.record("model", spoken)
-                                    if (spoken.isNotEmpty()) {
-                                        lastSay = spoken
-                                        if (!turnHadAudio) ui.announce(spoken.take(400))
-                                    }
-                                    if (finishRequestedAt.get() > 0L && pendingTools.get() == 0 && calls.isEmpty()) {
-                                        finishTurnComplete.set(true)
-                                    }
-                                    outputText.setLength(0)
-                                    turnHadAudio = false
-                                    if (!env.memory.finished) {
-                                        ui.phase("Listening…")
-                                        emit(
-                                            AgentPhase.LISTENING,
-                                            if (lastSay.isNotBlank()) lastSay.take(100) else "Ready",
-                                            "Listening",
-                                        )
+                                    if (stoppedTask.get()) {
+                                        inputText.setLength(0)
+                                        outputText.setLength(0)
+                                        turnHadAudio = false
+                                    } else {
+                                        val finalHeard = inputText.toString().trim()
+                                        Log.i(IncrementalExecutor.TAG, "turnComplete heard=\"${finalHeard.take(100)}\"")
+                                        local.onFinal(finalHeard)
+                                        local.onTurnComplete()
+                                        continuity.record("user", inputText.toString())
+                                        inputText.setLength(0)
+                                        val spoken = outputText.toString().trim()
+                                        continuity.record("model", spoken)
+                                        if (spoken.isNotEmpty()) {
+                                            lastSay = spoken
+                                            if (!turnHadAudio) ui.announce(spoken.take(400))
+                                        }
+                                        if (finishRequestedAt.get() > 0L && pendingTools.get() == 0 && calls.isEmpty()) {
+                                            finishTurnComplete.set(true)
+                                        }
+                                        outputText.setLength(0)
+                                        turnHadAudio = false
+                                        if (!env.memory.finished) {
+                                            ui.phase("Listening…")
+                                            emit(
+                                                AgentPhase.LISTENING,
+                                                if (lastSay.isNotBlank()) lastSay.take(100) else "Ready",
+                                                "Listening",
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -490,6 +551,7 @@ internal class GeminiLiveEngine(
                     videoJob.cancel()
                     realtimeTicker.cancel()
                     toolJobs.toList().forEach { it.cancel() }
+                    runCatching { stopStream?.close() }
                     player.close()
                     socket.cancel()
                 }
@@ -607,7 +669,12 @@ internal class GeminiLiveEngine(
 
     /** Streams 16 kHz mono PCM16 microphone audio as realtimeInput.audio chunks (~100 ms each). */
     @SuppressLint("MissingPermission")
-    private suspend fun streamAudio(socket: WebSocket, events: Channel<Event>) = withContext(Dispatchers.IO) {
+    private suspend fun streamAudio(
+        socket: WebSocket,
+        events: Channel<Event>,
+        player: LiveAudioPlayer,
+        stopStream: StopStream?,
+    ) = withContext(Dispatchers.IO) {
         val min = AudioRecord.getMinBufferSize(
             AUDIO_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
         )
@@ -636,6 +703,9 @@ internal class GeminiLiveEngine(
             recorder.startRecording()
             val shorts = ShortArray(samples)
             val bytes = ByteArray(samples * 2)
+            val floats = FloatArray(samples)
+            var gated = false
+            var gateUntil = 0L
             while (isActive) {
                 val read = recorder.read(shorts, 0, shorts.size)
                 if (read <= 0) {
@@ -653,6 +723,22 @@ internal class GeminiLiveEngine(
                 }
                 inc.`fun`.joyride.art.VoiceLevel.sample(peak)
                 env.island.microphone(shorts, read, AUDIO_RATE)
+                if (stopStream != null) {
+                    val now = SystemClock.elapsedRealtime()
+                    val speaking = player.isSpeaking() || env.island.speaker.value >= 0
+                    if (speaking) gateUntil = now + 380L
+                    if (speaking || now < gateUntil) {
+                        if (!gated) {
+                            stopStream.reset()
+                            gated = true
+                        }
+                    } else {
+                        gated = false
+                        for (i in 0 until read) floats[i] = shorts[i] / 32768f
+                        val voice = if (read == floats.size) floats else floats.copyOf(read)
+                        if (stopStream.accept(voice)) events.trySend(Event.LocalStop)
+                    }
+                }
                 val pcm = if (read == samples) bytes else bytes.copyOf(j)
                 val message = LiveProtocol.realtimeAudioBase64(Base64.encodeToString(pcm, Base64.NO_WRAP))
                 if (!socket.send(message.toString())) break

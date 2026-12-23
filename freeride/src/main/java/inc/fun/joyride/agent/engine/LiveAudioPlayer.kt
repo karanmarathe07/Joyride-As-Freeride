@@ -104,6 +104,14 @@ internal class LiveAudioPlayer(private val island: inc.`fun`.joyride.island.Isla
         lastWriteAt = 0L
     }
 
+    /** True while model audio is queued or still draining; used to keep the mic detector from hearing itself. */
+    fun isSpeaking(): Boolean {
+        if (closed) return false
+        val pending = !runCatching { queue.isEmpty }.getOrDefault(true)
+        val last = lastWriteAt
+        return pending || (last != 0L && SystemClock.elapsedRealtime() - last < 520L)
+    }
+
     /** True once queued audio has been written and the output buffer had time to drain. */
     fun isIdle(): Boolean {
         val empty = runCatching { queue.isEmpty }.getOrDefault(true)

@@ -1,5 +1,7 @@
 package inc.`fun`.joyride.agent.engine
 
+import inc.`fun`.joyride.draw.DrawPoint
+import inc.`fun`.joyride.draw.NormalizedRect
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,12 +23,36 @@ data class IntRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
     fun toJson(): JSONArray = JSONArray().put(left).put(top).put(right).put(bottom)
 }
 
+/** One OCR word with normalized 0..1000 bounds, optional pixel bounds and corners. */
+data class OcrWord(
+    val text: String,
+    val rect: NormalizedRect,
+    val confidence: Float = 0f,
+    val frameRect: IntRect? = null,
+    val cornerPoints: List<DrawPoint> = emptyList(),
+)
+
+/** One OCR text block with its normalized and pixel bounds and lines. */
+data class OcrBlock(
+    val index: Int,
+    val text: String,
+    val rect: NormalizedRect,
+    val frameRect: IntRect? = null,
+    val lines: List<OcrLine> = emptyList(),
+)
+
 /** An OCR line located by its center on a 0..1000 normalized screen grid. */
 data class OcrLine(
     val text: String,
     val x: Int,
     val y: Int,
     val confidence: Float = 0f,
+    val rect: NormalizedRect? = null,
+    val words: List<OcrWord> = emptyList(),
+    val frameRect: IntRect? = null,
+    val cornerPoints: List<DrawPoint> = emptyList(),
+    val blockIndex: Int = -1,
+    val lineIndex: Int = -1,
 ) {
     fun toJson(): JSONObject = JSONObject().put("text", text.take(160)).put("x", x).put("y", y)
 }
@@ -152,6 +178,8 @@ data class ScreenSnapshot(
     val elements: List<UiElement> = emptyList(),
     val ocrLines: List<OcrLine> = emptyList(),
     val signature: Long = 0,
+    val frameId: String = "",
+    val ocrBlocks: List<OcrBlock> = emptyList(),
 ) {
     val ocrText: String get() = ocrLines.joinToString("\n") { it.text }
 

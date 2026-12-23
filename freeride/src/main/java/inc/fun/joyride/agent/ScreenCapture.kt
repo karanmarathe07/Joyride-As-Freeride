@@ -2,7 +2,11 @@ package inc.`fun`.joyride.agent
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -36,9 +40,11 @@ data class Frame(
 class ScreenCapture(
     private val context: Context,
     private val projection: MediaProjection,
-    private val overlayMask: (Bitmap) -> android.graphics.Rect? = { null },
+    private val overlayMask: (Bitmap) -> Rect? = { null },
+    private val extraOverlayMasks: () -> List<Rect> = { emptyList() },
     private val onEnded: () -> Unit,
 ) : AutoCloseable {
+    private val maskPaint = Paint().apply { color = Color.BLACK }
     companion object {
         private const val LONG_EDGE = 720
         // ~6 fps cap: responsive enough for event verification without burning CPU on animations.
@@ -123,8 +129,14 @@ class ScreenCapture(
                 val cropped = if (paddedWidth != image.width)
                     Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height) else bitmap
                 try {
-                    val mask = overlayMask(cropped)
-                    val signature = fingerprint(cropped, mask)
+                    val masks = ArrayList<Rect>(4)
+                    overlayMask(cropped)?.let { masks += it }
+                    masks += scaleExtraMasks(cropped)
+                    if (masks.isNotEmpty()) {
+                        val canvas = Canvas(cropped)
+                        for (m in masks) canvas.drawRect(m, maskPaint)
+                    }
+                    val signature = fingerprint(cropped, masks)
                     val stream = ByteArrayOutputStream(65_536)
                     if (!cropped.compress(Bitmap.CompressFormat.JPEG, QUALITY, stream)) return
                     val frame = Frame(
@@ -150,17 +162,45 @@ class ScreenCapture(
         }
     }
 
-    private fun fingerprint(bitmap: Bitmap, mask: android.graphics.Rect?): FrameSignature? = runCatching {
+    private fun scaleExtraMasks(bitmap: Bitmap): List<Rect> {
+        val screenRects = runCatching { extraOverlayMasks() }.getOrDefault(emptyList())
+        if (screenRects.isEmpty()) return emptyList()
+        val display = runCatching {
+            context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+        }.getOrNull() ?: return emptyList()
+        if (display.width() <= 0 || display.height() <= 0) return emptyList()
+        val sx = bitmap.width.toFloat() / display.width()
+        val sy = bitmap.height.toFloat() / display.height()
+        val out = ArrayList<Rect>(minOf(screenRects.size, 32))
+        for (r in screenRects.take(32)) {
+            if (r.isEmpty) continue
+            val scaled = Rect(
+                kotlin.math.floor((r.left - display.left) * sx).toInt() - 1,
+                kotlin.math.floor((r.top - display.top) * sy).toInt() - 1,
+                kotlin.math.ceil((r.right - display.left) * sx).toInt() + 1,
+                kotlin.math.ceil((r.bottom - display.top) * sy).toInt() + 1,
+            )
+            if (scaled.left < scaled.right && scaled.top < scaled.bottom) out += scaled
+        }
+        return out
+    }
+
+    private fun fingerprint(bitmap: Bitmap, masks: List<Rect>): FrameSignature? = runCatching {
         val grid = FrameSignature.GRID
         val scaled = Bitmap.createScaledBitmap(bitmap, grid, grid, true)
         try {
             val pixels = IntArray(FrameSignature.CELLS)
             scaled.getPixels(pixels, 0, grid, 0, 0, grid, grid)
             FrameSignature.fromPixels(pixels).also { sig ->
-                if (mask != null) for (y in 0 until grid) for (x in 0 until grid) {
-                    if (x * bitmap.width / grid < mask.right && (x+1) * bitmap.width / grid > mask.left &&
-                        y * bitmap.height / grid < mask.bottom && (y+1) * bitmap.height / grid > mask.top)
-                        sig.cells[y*grid+x] = -1
+                if (masks.isNotEmpty()) for (y in 0 until grid) for (x in 0 until grid) {
+                    for (m in masks) {
+                        if (x * bitmap.width / grid < m.right && (x + 1) * bitmap.width / grid > m.left &&
+                            y * bitmap.height / grid < m.bottom && (y + 1) * bitmap.height / grid > m.top
+                        ) {
+                            sig.cells[y * grid + x] = -1
+                            break
+                        }
+                    }
                 }
             }
         } finally {

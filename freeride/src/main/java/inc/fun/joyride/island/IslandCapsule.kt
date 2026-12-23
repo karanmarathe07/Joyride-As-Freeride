@@ -74,7 +74,7 @@ internal class IslandCapsule(context: Context) : LinearLayout(context) {
             AgentPhase.SPEAKING -> IslandWaveStyle.speaking
             AgentPhase.DONE -> 0xff34d399.toInt()
             AgentPhase.ERROR -> 0xfffb7185.toInt()
-            AgentPhase.RECOVERING, AgentPhase.WAITING_CONFIRMATION -> 0xfffbbf24.toInt()
+            AgentPhase.RECOVERING, AgentPhase.WAITING_CONFIRMATION, AgentPhase.STOPPING -> 0xfffbbf24.toInt()
             else -> 0xffd4d4d8.toInt()
         }
         secondaryWave = !paused && p.phase in setOf(AgentPhase.ACTING,AgentPhase.OBSERVING,AgentPhase.VERIFYING,AgentPhase.THINKING)
@@ -88,6 +88,7 @@ internal class IslandCapsule(context: Context) : LinearLayout(context) {
         identity.visibility = if (expanded) VISIBLE else GONE
         detail.text = when {
             p.phase == AgentPhase.ERROR -> "Session interrupted. Open FreeRide for details."
+            p.phase == AgentPhase.STOPPING -> "Stopped by voice"
             p.phase == AgentPhase.RECOVERING -> "Checking the screen before retrying"
             p.phase == AgentPhase.WAITING_CONFIRMATION -> "Waiting for your approval"
             !settings.flag("privacy") && p.activeStepText != null -> p.activeStepText
@@ -178,6 +179,7 @@ internal class IslandCapsule(context: Context) : LinearLayout(context) {
                     if (t < 1 && animated) postInvalidateOnAnimation()
                 }
                 phase == AgentPhase.ERROR -> { c.drawLine(w*.5f,h*.24f,w*.5f,h*.55f,paint); c.drawCircle(w*.5f,h*.76f,h*.065f,paint) }
+                phase == AgentPhase.STOPPING -> c.drawRoundRect(w*.33f,h*.33f,w*.67f,h*.67f,h*.09f,h*.09f,paint)
                 phase == AgentPhase.LISTENING || phase == AgentPhase.SPEAKING -> {
                     val now = SystemClock.uptimeMillis()
                     val frameMs = if (lastFrameAt == 0L) 16f else (now - lastFrameAt).coerceIn(1L, 50L).toFloat()

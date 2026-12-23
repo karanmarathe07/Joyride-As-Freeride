@@ -22,6 +22,40 @@ class WakeNamesTest {
         assertTrue(WakeNames.keywords("Freeride", vocab).contains("▁HE Y ▁F RE E ▁RI DE @wake"))
     }
 
+    @Test fun stopPhrasesUseTheSameVocabularyAndCustomName() {
+        val scores = File("src/main/assets/wake/scores.txt").readLines()
+        val vocab = File("src/main/assets/wake/tokens.txt").readLines().associate {
+            it.substringBefore(' ') to scores[it.substringAfter(' ').toInt()].toDouble()
+        }
+        val stop = WakeNames.stopKeywords("Freeride", vocab)
+        assertTrue(stop.contains("▁ST O P ▁F RE E ▁RI DE @stop"))
+        assertTrue(stop.contains("▁ST O P ▁F RE ER ID E @stop"))
+        val nova = WakeNames.stopKeywords("Nova", vocab).split("/")
+        assertEquals(3, nova.size)
+        assertTrue("▁ST O P ▁NO V A @stop" in nova)
+        assertTrue("▁NO V A ▁ST O P @stop" in nova)
+        assertEquals("Stop Freeride", WakeNames.stopPhrase("Freeride"))
+    }
+
+    @Test fun stopUtteranceNeedsTheStopPhrase() {
+        assertTrue(WakeNames.isStopUtterance("Stop FreeRide", "Freeride"))
+        assertTrue(WakeNames.isStopUtterance("stop free ride.", "Freeride"))
+        assertTrue(WakeNames.isStopUtterance("Stop Nova", "Nova"))
+        assertFalse(WakeNames.isStopUtterance("Stop the music", "Freeride"))
+        assertFalse(WakeNames.isStopUtterance("Please stop", "Freeride"))
+        assertFalse(WakeNames.isStopUtterance("Stop FreeRide now", "Freeride"))
+        assertFalse(WakeNames.isStopUtterance("Stop Nova", "Freeride"))
+    }
+
+    @Test fun sensitivityChangesDetectionThresholdsInOrder() {
+        val low = WakeTuning.forSensitivity("low")
+        val normal = WakeTuning.forSensitivity("normal")
+        val high = WakeTuning.forSensitivity("high")
+        assertTrue(low.threshold > normal.threshold && normal.threshold > high.threshold)
+        assertTrue(low.score < normal.score && normal.score < high.score)
+        assertEquals(normal, WakeTuning.forSensitivity("unknown"))
+    }
+
     @Test fun bothEnginesUseName() {
         assertTrue(agentSystemPrompt(false, emptyList(), "Nova").contains("Nova"))
         assertTrue(liveSystemPrompt(true, emptyList(), "Nova").contains("Nova"))

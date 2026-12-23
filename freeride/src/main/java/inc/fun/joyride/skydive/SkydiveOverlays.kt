@@ -8,7 +8,11 @@ import android.widget.*
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.agent.engine.TaskProgress
 import inc.`fun`.joyride.agent.engine.AgentPhase
-import org.json.JSONObject
+import inc.`fun`.joyride.draw.AnnotationTarget
+import inc.`fun`.joyride.draw.DrawingLayer
+import inc.`fun`.joyride.draw.DrawingRequest
+import inc.`fun`.joyride.draw.DrawingResult
+import inc.`fun`.joyride.draw.ReconcileUpdate
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -25,7 +29,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val topInset = wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
         WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
     private val banner = SkydiveAnnouncement(ax, announcementMs)
-    private val ink = SkydiveInk(ax)
+    private val drawings = DrawingLayer(ax)
     private val pointer = SkydivePointer(ax)
     private var confirmation: ConfirmationHandle? = null
     /** True while the interactive confirmation card is on screen. */
@@ -33,7 +37,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val layer = FrameLayout(ax).apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(ink, MATCH_PARENT, MATCH_PARENT)
+        addView(drawings.viewForLayer, MATCH_PARENT, MATCH_PARENT)
         addView(pointer, MATCH_PARENT, MATCH_PARENT)
         addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
             .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) })
@@ -55,24 +59,35 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     fun updateProgress(value: TaskProgress) = island.update(value)
 
-    fun draw(params: JSONObject, width: Int, height: Int): Boolean {
-        if (!layer.isAttachedToWindow) return false
-        if (params.optBoolean("clear")) {
-            ink.clear()
-            banner.dismiss()
-            return true
+    fun applyDrawing(request: DrawingRequest): DrawingResult {
+        if (!layer.isAttachedToWindow) {
+            return DrawingResult(false, "unavailable", "The drawing overlay is not attached.")
         }
-        return ink.add(params, width, height).also { if (it) pointer.dismissGreeting() }
+        return drawings.apply(request).also { if (it.ok) pointer.dismissGreeting() }
     }
+
+    fun annotationTargets(): List<AnnotationTarget> = drawings.annotationTargets()
+
+    fun applyReconcile(updates: List<ReconcileUpdate>) {
+        if (updates.isNotEmpty()) drawings.reconcileUpdates(updates)
+    }
+
+    fun clearElementAnnotations() {
+        drawings.clearElementAnnotations()
+    }
+
+    fun stopDrawing() = drawings.stopDrawing()
+
+    fun drawingMaskRects(): List<Rect> = drawings.visibleScreenRects()
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {
         pointer.point(x, y, press, travelMs)
     }
 
-    fun clearInk() = ink.clear()
+    fun clearInk() = drawings.clearElementAnnotations()
 
     fun targetChanged(available: Boolean) {
-        ink.clear()
+        drawings.clearElementAnnotations()
         pointer.targetChanged(available)
         banner.dismiss()
     }
@@ -228,6 +243,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         confirmation?.close()
         confirmation = null
         island.close()
+        drawings.close()
         targetChanged(false)
         if (layer.parent != null) wm.removeViewImmediate(layer)
     }

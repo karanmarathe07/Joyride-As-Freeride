@@ -30,14 +30,24 @@ import inc.`fun`.joyride.R
 import inc.`fun`.joyride.agent.engine.ActionExecutor
 import inc.`fun`.joyride.agent.engine.AgentPhase
 import inc.`fun`.joyride.agent.engine.AgentUi
+import inc.`fun`.joyride.agent.engine.AnnotationTracker
 import inc.`fun`.joyride.agent.engine.DeviceController
 import inc.`fun`.joyride.agent.engine.GuidanceAction
 import inc.`fun`.joyride.agent.engine.InterruptionState
 import inc.`fun`.joyride.agent.engine.ScreenRuntime
+import inc.`fun`.joyride.agent.engine.ScreenSnapshot
 import inc.`fun`.joyride.agent.engine.SessionEnv
 import inc.`fun`.joyride.agent.engine.TaskBudget
 import inc.`fun`.joyride.agent.engine.TaskMemory
 import inc.`fun`.joyride.agent.engine.TaskProgress
+import inc.`fun`.joyride.draw.DrawElement
+import inc.`fun`.joyride.draw.DrawKind
+import inc.`fun`.joyride.draw.DrawPalette
+import inc.`fun`.joyride.draw.DrawPoint
+import inc.`fun`.joyride.draw.DrawingPlan
+import inc.`fun`.joyride.draw.DrawingPrivacy
+import inc.`fun`.joyride.draw.DrawingRequest
+import inc.`fun`.joyride.draw.DrawingResult
 import inc.`fun`.joyride.skydive.SkydiveGesture
 import inc.`fun`.joyride.skydive.SkydiveOverlays
 import inc.`fun`.joyride.skydive.SkydiveWindows
@@ -52,6 +62,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -171,6 +182,13 @@ class AgentForeground : Service() {
             }
 
         override fun showGuidance(action: GuidanceAction): Boolean = showGuidanceOnMain(action)
+
+        override suspend fun draw(request: DrawingRequest): DrawingResult =
+            withContext(Dispatchers.Main.immediate) { applyDrawing(request) }
+
+        override fun stopDrawing() {
+            main.post { if (active === this@AgentForeground) controls?.stopDrawing() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -240,7 +258,10 @@ class AgentForeground : Service() {
             val projectionManager = getSystemService(MediaProjectionManager::class.java)!!
             val projection = projectionManager.getMediaProjection(Activity.RESULT_OK, projectionData)
                 ?: throw IllegalStateException("No screen capture")
-            val cap = ScreenCapture(applicationContext, projection, island::mask) {
+            val cap = ScreenCapture(
+                applicationContext, projection, island::mask,
+                extraOverlayMasks = { controls?.drawingMaskRects().orEmpty() },
+            ) {
                 main.post { end("Screen sharing stopped") }
             }
             capture = cap
@@ -255,6 +276,13 @@ class AgentForeground : Service() {
                 screenBounds = { device.screenBounds() },
             )
             runtime = screenRuntime
+            scope.launch {
+                screenRuntime.state.collect { st ->
+                    if (st != null) main.post {
+                        if (active === this@AgentForeground) reconcileDrawings(st.snapshot)
+                    }
+                }
+            }
             // The Live engine owns the session deadline, including user-approved extensions.
             val budget = if (live) TaskBudget(maxDurationMs = Long.MAX_VALUE) else TaskBudget()
             val memory = TaskMemory(budget, SystemClock.elapsedRealtime()) { SystemClock.elapsedRealtime() }
@@ -270,6 +298,8 @@ class AgentForeground : Service() {
                 answerOnly = answerOnly,
                 installedApps = { installed },
                 selfPackages = setOf(packageName),
+                autoAnnotate = { AgentSettings.autoAnnotate(applicationContext) },
+                annotationDurationMs = { AgentSettings.annotationDurationMs(applicationContext) },
             )
             val sessionEnv = SessionEnv(
                 island = island,
@@ -372,6 +402,7 @@ class AgentForeground : Service() {
         if (resized) {
             screen.set(bounds)
             capture?.resize(bounds.width(), bounds.height())
+            controls?.clearElementAnnotations()
         }
         if (changed || resized) {
             controls?.targetChanged(next != null)
@@ -401,44 +432,69 @@ class AgentForeground : Service() {
         interruption.interrupt()
     }
 
+    private fun applyDrawing(request: DrawingRequest): DrawingResult {
+        val overlay = controls ?: return DrawingResult(false, "unavailable", "The drawing overlay is not ready.")
+        return overlay.applyDrawing(request)
+    }
+
+    private fun reconcileDrawings(snapshot: ScreenSnapshot) {
+        val overlay = controls ?: return
+        val targets = overlay.annotationTargets()
+        if (targets.isEmpty()) return
+        val updates = AnnotationTracker.reconcile(targets, snapshot)
+        if (updates.isNotEmpty()) overlay.applyReconcile(updates)
+    }
+
     private fun showGuidanceOnMain(action: GuidanceAction): Boolean {
-        val overlay = controls ?: return false
-        val bounds = controller?.screenBounds() ?: return false
-        val pw = bounds.width
-        val ph = bounds.height
-        if (pw <= 0 || ph <= 0) return false
-        if (action.clear) return overlay.draw(JSONObject().put("clear", true), pw, ph)
-        fun px(value: Double, size: Int): Int =
-            (value / 1000.0 * size).toInt().coerceIn(0, size - 1)
+        if (action.clear) return applyDrawing(DrawingRequest.Clear()).ok
         val pts = action.points
-        var ok = false
-        when {
-            pts.size >= 2 -> {
-                val xy = JSONArray()
-                for ((x, y) in pts.take(60)) {
-                    xy.put(px(x, pw))
-                    xy.put(px(y, ph))
-                }
-                val draw = JSONObject().put("xy", xy).put("shape", action.shape).put("color", action.color).put("size", 6.0)
-                ok = overlay.draw(draw, pw, ph) || ok
-                if (action.text.isNotBlank()) {
-                    if (overlay.announce(action.text.take(240))) ok = true
-                }
-            }
-            pts.size == 1 -> {
-                val (x, y) = pts[0]
-                val draw = JSONObject()
-                    .put("xy", JSONArray().put(px(x, pw)).put(px(y, ph)))
-                if (action.text.isNotBlank()) {
-                    draw.put("text", action.text.take(240)).put("color", "white").put("size", 24.0)
-                } else {
-                    draw.put("color", action.color).put("size", 8.0)
-                }
-                ok = overlay.draw(draw, pw, ph)
-            }
-            action.text.isNotBlank() -> ok = overlay.announce(action.text.take(240))
+        if (pts.isEmpty()) {
+            return if (action.text.isNotBlank()) controls?.announce(action.text.take(240)) == true else false
         }
-        return ok
+        val color = DrawPalette.normalize(action.color) ?: DrawPalette.normalize("blue")
+        val elements = ArrayList<DrawElement>()
+        if (pts.size >= 2) {
+            val points = pts.take(60).map {
+                DrawPoint(it.first.toFloat().coerceIn(0f, 1000f), it.second.toFloat().coerceIn(0f, 1000f))
+            }
+            val kind = when (action.shape.lowercase()) {
+                "ellipse" -> DrawKind.OVAL
+                "rectangle" -> DrawKind.ROUNDED_RECT
+                "arrow" -> DrawKind.ARROW
+                "star" -> DrawKind.STAR
+                "parachute" -> DrawKind.PARACHUTE
+                else -> DrawKind.FREEHAND
+            }
+            val chosen = when (kind) {
+                DrawKind.OVAL, DrawKind.ROUNDED_RECT, DrawKind.STAR, DrawKind.PARACHUTE, DrawKind.ARROW ->
+                    listOf(points.first(), points.last())
+                else -> points
+            }
+            val distinct = chosen.size >= 2 && chosen[0] != chosen[1]
+            if (distinct) elements += DrawElement(kind = kind, points = chosen, color = color, strokeWidth = 6f)
+        } else {
+            val p = pts[0]
+            val point = DrawPoint(p.first.toFloat().coerceIn(0f, 1000f), p.second.toFloat().coerceIn(0f, 1000f))
+            if (action.text.isNotBlank()) {
+                elements += DrawElement(
+                    DrawKind.LABEL, listOf(point),
+                    text = DrawingPrivacy.sanitizeLabel(action.text, 120), color = color, strokeWidth = 6f,
+                )
+            } else {
+                val r = 10f
+                val x = point.x.coerceIn(r, 1000f - r)
+                val y = point.y.coerceIn(r, 1000f - r)
+                elements += DrawElement(
+                    DrawKind.CIRCLE,
+                    listOf(DrawPoint(x - r, y - r), DrawPoint(x + r, y + r)),
+                    color = color, strokeWidth = 5f,
+                )
+            }
+        }
+        if (elements.isEmpty()) return false
+        val result = applyDrawing(DrawingRequest.Draw(DrawingPlan(elements = elements), persistent = true))
+        if (action.text.isNotBlank() && pts.size >= 2) controls?.announce(action.text.take(240))
+        return result.ok
     }
 
     private fun openApp(name: String): Boolean {

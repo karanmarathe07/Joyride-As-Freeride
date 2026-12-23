@@ -9,7 +9,7 @@
     <string name="wake_channel_listening">Wake word listener</string>
     <string name="wake_channel_start">Wake word</string>
     <string name="wake_listening_title">Freeride wake word</string>
-    <string name="wake_listening_text">Wake detection is running on this phone.</string>
+    <string name="wake_listening_text">Wake detection runs on this phone. Say “Hey %1$s” to start. Say “Stop %1$s” during a task to stop.</string>
     <string name="wake_stop_listening">Stop listening</string>
     <string name="wake_start_title">Start Freeride</string>
     <string name="wake_start_text">“Hey %1$s” heard. Tap to start a session.</string>
@@ -22,6 +22,7 @@
     <string name="wake_permission_microphone">Microphone permission is denied. Allow it to listen for Hey %1$s.</string>
     <string name="wake_permission_notifications">Notification permission is denied. Freeride needs it to show the listening and Start prompts.</string>
     <string name="wake_failed">Couldn’t start listening. Check microphone access and try again.</string>
+    <string name="wake_listener_unavailable">Wake listener unavailable. Open Freeride to check microphone access and restart listening.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">Hi, I am Joy. Welcome to Freeride.</string>
 </resources>

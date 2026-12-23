@@ -2,11 +2,16 @@ package inc.`fun`.joyride.agent
 
 import android.os.SystemClock
 import android.util.Base64
+import android.util.Log
 import inc.`fun`.joyride.agent.engine.ActionParser
 import inc.`fun`.joyride.agent.engine.AgentPhase
 import inc.`fun`.joyride.agent.engine.AgentUi
 import inc.`fun`.joyride.agent.engine.ParseResult
 import inc.`fun`.joyride.agent.engine.SessionEnv
+import inc.`fun`.joyride.wake.LocalStopDetected
+import inc.`fun`.joyride.wake.RestStopListener
+import inc.`fun`.joyride.wake.StopStream
+import inc.`fun`.joyride.wake.WakeTuning
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -42,14 +47,37 @@ internal class AgentEngine(private val env: SessionEnv) {
 
         ui.phase("Listening for your command…")
         emit(AgentPhase.LISTENING, "Listening for your command", "Listening")
+        val assistantName = AgentSettings.assistantName(context)
+        val stopTuning = WakeTuning.forSensitivity(AgentSettings.wakeSensitivity(context))
+        val recordStop = withContext(Dispatchers.IO) {
+            runCatching { StopStream(context.assets, assistantName, stopTuning) }
+                .onFailure { Log.w("JoyrideFree", "voice stop model unavailable: ${it.javaClass.simpleName}") }
+                .getOrNull()
+        }
         val wav = try {
-            VoiceRecorder.record(env.island)
+            VoiceRecorder.record(env.island, onSamples = { shorts, count ->
+                val stream = recordStop
+                if (stream == null) false
+                else stream.accept(FloatArray(count) { shorts[it] / 32768f })
+            })
         } catch (e: CancellationException) {
             throw e
+        } catch (e: LocalStopDetected) {
+            runCatching { recordStop?.close() }
+            env.voiceStopped()
+            return
         } catch (e: Exception) {
+            runCatching { recordStop?.close() }
             ui.fail(e.message ?: "I didn't hear a command. Tap Start and speak.")
             return
+        } finally {
+            runCatching { recordStop?.close() }
         }
+        // The recorder released the microphone; now watch the same free mic locally while working.
+        val stopMonitor = RestStopListener(context, assistantName, stopTuning) {
+            env.voiceStopped()
+        }
+        if (runCatching { stopMonitor.start() }.getOrDefault(false)) env.register(stopMonitor)
         ui.phase("Understanding your command…")
         emit(AgentPhase.OBSERVING, "Understanding your command", "Understanding")
         val task = try {
@@ -250,7 +278,13 @@ internal class AgentEngine(private val env: SessionEnv) {
     ): JSONArray {
         val messages = JSONArray()
         messages.put(
-            JSONObject().put("role", "system").put("content", agentSystemPrompt(answerOnly, env.installedApps, AgentSettings.assistantName(context))),
+            JSONObject().put("role", "system").put(
+                "content",
+                agentSystemPrompt(
+                    answerOnly, env.installedApps, AgentSettings.assistantName(context),
+                    AgentSettings.autoAnnotate(context),
+                ),
+            ),
         )
         val text = buildString {
             append("User command: ").append(task).append("\n")

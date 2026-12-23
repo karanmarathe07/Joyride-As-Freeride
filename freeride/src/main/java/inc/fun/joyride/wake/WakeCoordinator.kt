@@ -19,6 +19,8 @@ interface WakePort {
     /** Freeride's activity is resumed, so Android allows starting the microphone service now. */
     fun isAppVisible(): Boolean
     fun consumeTest(): Boolean = false
+    fun prepareCommandCapture() {}
+    fun invokeBackgroundAssistant(): Boolean = false
     fun playWakeChime()
     fun enterSessionFlow()
     fun showWakeNotification()
@@ -29,6 +31,9 @@ interface WakePort {
     fun stopListeningService()
     fun listeningFailed()
     fun stateChanged()
+
+    /** When off, wake listening stays off after a session ends instead of returning to waiting. */
+    fun shouldReturnToWake(): Boolean = true
 }
 
 /**
@@ -110,12 +115,29 @@ class WakeCoordinator(
     /** Consent was cancelled or the session ended before a live microphone started. */
     fun onSessionCancelled() {
         sessionFlow = false
-        restore()
+        restore(applyReturnSetting = false)
     }
 
     fun onSessionEnded() {
         sessionFlow = false
-        restore()
+        restore(applyReturnSetting = true)
+    }
+
+    /** Microphone or notification permission was revoked while listening. */
+    fun onPermissionsLost() {
+        generation++
+        if (listening) {
+            listening = false
+            runCatching { detector.release() }
+        }
+        serviceStarting = false
+        pendingWake = false
+        paused = true
+        blockedByPermission = true
+        needsReopen = false
+        port.cancelWakeNotification()
+        port.stopListeningService()
+        port.stateChanged()
     }
 
     /** Returns true only once for a pending background wake notification. */
@@ -227,7 +249,25 @@ class WakeCoordinator(
         }
     }
 
-    private fun restore() {
+    private fun restore(applyReturnSetting: Boolean = false) {
+        if (applyReturnSetting && wanted && !port.shouldReturnToWake()) {
+            wanted = false
+            pendingWake = false
+            serviceStarting = false
+            paused = false
+            needsReopen = false
+            blockedByPermission = false
+            generation++
+            if (listening) {
+                listening = false
+                runCatching { detector.release() }
+            }
+            port.persistWanted(false)
+            port.cancelWakeNotification()
+            port.stopListeningService()
+            port.stateChanged()
+            return
+        }
         if (!wanted) {
             paused = false
             needsReopen = false
@@ -242,7 +282,7 @@ class WakeCoordinator(
             port.stateChanged()
             return
         }
-        if (!port.isAppVisible() || sessionFlow) {
+        if (sessionFlow) {
             paused = true
             needsReopen = true
             blockedByPermission = false
@@ -281,11 +321,19 @@ class WakeCoordinator(
             return
         }
         if (port.isForeground()) {
+            port.prepareCommandCapture()
             handoff()
             port.playWakeChime()
             sessionFlow = true
             port.enterSessionFlow()
         } else {
+            if (port.invokeBackgroundAssistant()) {
+                handoff()
+                sessionFlow = true
+                port.playWakeChime()
+                port.stateChanged()
+                return
+            }
             pendingWake = true
             port.playWakeChime()
             port.showWakeNotification()

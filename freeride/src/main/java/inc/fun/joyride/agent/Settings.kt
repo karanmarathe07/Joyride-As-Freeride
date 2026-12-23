@@ -82,6 +82,44 @@ object AgentSettings {
     fun setAnswerOnly(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("answer_only", value).apply()
 
+    fun autoAnnotate(context: Context): Boolean = prefs(context).getBoolean("auto_annotate", true)
+    fun setAutoAnnotate(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("auto_annotate", value).apply()
+
+    val drawingColors = listOf("blue", "cyan", "green", "yellow", "orange", "red", "white")
+    val drawingWidths = listOf(3, 5, 7, 9, 12)
+    val drawingSpeeds = listOf(50, 75, 100, 150, 200)
+    val annotationDurations = listOf(4, 6, 8, 10, 15, 30)
+
+    fun drawingColor(context: Context): String =
+        prefs(context).getString("draw_color", "blue")?.takeIf { it in drawingColors } ?: "blue"
+    fun setDrawingColor(context: Context, value: String) {
+        require(value in drawingColors)
+        prefs(context).edit().putString("draw_color", value).apply()
+    }
+
+    fun drawingWidth(context: Context): Int =
+        prefs(context).getInt("draw_width", 6).takeIf { it in drawingWidths } ?: 6
+    fun setDrawingWidth(context: Context, value: Int) {
+        require(value in drawingWidths)
+        prefs(context).edit().putInt("draw_width", value).apply()
+    }
+
+    fun drawingSpeed(context: Context): Int =
+        prefs(context).getInt("draw_speed", 100).takeIf { it in drawingSpeeds } ?: 100
+    fun setDrawingSpeed(context: Context, value: Int) {
+        require(value in drawingSpeeds)
+        prefs(context).edit().putInt("draw_speed", value).apply()
+    }
+
+    fun annotationDurationSeconds(context: Context): Int =
+        prefs(context).getInt("draw_duration", 10).takeIf { it in annotationDurations } ?: 10
+    fun setAnnotationDurationSeconds(context: Context, value: Int) {
+        require(value in annotationDurations)
+        prefs(context).edit().putInt("draw_duration", value).apply()
+    }
+    fun annotationDurationMs(context: Context): Long = annotationDurationSeconds(context) * 1000L
+
     val sessionDurations = listOf(3, 5, 10, 20, 30, 60)
 
     fun sessionMinutes(context: Context): Int =
@@ -99,6 +137,24 @@ object AgentSettings {
         require(WakeNames.valid(name))
         prefs(context).edit().putString("assistant_name", name).apply()
     }
+
+    val wakeSensitivities = listOf("low", "normal", "high")
+
+    fun wakeSensitivity(context: Context): String =
+        prefs(context).getString("wake_sensitivity", "normal")?.takeIf { it in wakeSensitivities } ?: "normal"
+
+    fun setWakeSensitivity(context: Context, value: String) {
+        require(value in wakeSensitivities)
+        prefs(context).edit().putString("wake_sensitivity", value).apply()
+    }
+
+    fun wakeAckSound(context: Context): Boolean = prefs(context).getBoolean("wake_ack_sound", true)
+    fun setWakeAckSound(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("wake_ack_sound", value).apply()
+
+    fun wakeReturn(context: Context): Boolean = prefs(context).getBoolean("wake_return", true)
+    fun setWakeReturn(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("wake_return", value).apply()
 
     fun problem(context: Context): String? {
         val p = provider(context)
