@@ -120,6 +120,36 @@ data class KeepDrawingAction(val selector: DrawingSelector = DrawingSelector.LAS
 data class PlanAction(val steps: List<String>, val activeStep: Int? = null) : AgentAction { override fun loopKey() = "plan"; override fun summary() = "Update plan" }
 data class FinishAction(val summary: String) : AgentAction { override fun loopKey() = "finish"; override fun summary() = "Finish task" }
 
+/** Lazy, on-demand personal memory actions. Summaries and loop keys never expose raw values. */
+data class SearchMemoryAction(
+    val query: String = "",
+    val requestedFields: List<String> = emptyList(),
+    val purpose: String = "",
+    val localOnly: Boolean? = null,
+) : AgentAction {
+    override fun loopKey(): String = "search_memory:${requestedFields.sorted().joinToString(",")}:${query.hashCode()}"
+    override fun summary(): String = if (requestedFields.isNotEmpty()) {
+        "Search memory (${requestedFields.size} field${if (requestedFields.size == 1) "" else "s"})"
+    } else {
+        "Search memory"
+    }
+}
+
+data class SaveMemoryAction(val key: String, val value: String) : AgentAction {
+    override fun loopKey(): String = "save_memory:${key.trim().lowercase()}:${value.hashCode()}"
+    override fun summary(): String = "Save memory (${key.take(40)})"
+}
+
+data class UpdateMemoryAction(val key: String, val value: String) : AgentAction {
+    override fun loopKey(): String = "update_memory:${key.trim().lowercase()}:${value.hashCode()}"
+    override fun summary(): String = "Update memory (${key.take(40)})"
+}
+
+data class ForgetMemoryAction(val key: String) : AgentAction {
+    override fun loopKey(): String = "forget_memory:${key.trim().lowercase()}"
+    override fun summary(): String = "Forget memory (${key.take(40)})"
+}
+
 sealed class ParseResult {
     data class Ok(val action: AgentAction) : ParseResult()
     data class Error(val message: String, val rawName: String = "") : ParseResult()
@@ -160,6 +190,10 @@ object ActionParser {
             "stop_drawing" -> ParseResult.Ok(StopDrawingAction)
             "keep_drawing" -> parseKeep(a, fn)
             "set_plan" -> parsePlan(a, fn)
+            "search_memory" -> parseSearchMemory(a, fn)
+            "save_memory" -> parseSaveMemory(a, fn, isUpdate = false)
+            "update_memory" -> parseSaveMemory(a, fn, isUpdate = true)
+            "forget_memory" -> parseForgetMemory(a, fn)
             "finish_task" -> ParseResult.Ok(FinishAction(a.optString("summary").trim().take(600)))
             else -> ParseResult.Error("Unknown tool: ${name.take(40)}", fn)
         } } catch (_: Exception) { ParseResult.Error("Invalid arguments for ${name.take(40)}.", fn) }
@@ -194,6 +228,10 @@ object ActionParser {
             "stop_drawing", "stop" -> ParseResult.Ok(StopDrawingAction)
             "keep_drawing", "keep" -> parseKeep(action, type)
             "set_plan", "plan" -> parsePlan(action, type)
+            "search_memory" -> parseSearchMemory(action, type)
+            "save_memory" -> parseSaveMemory(action, type, isUpdate = false)
+            "update_memory" -> parseSaveMemory(action, type, isUpdate = true)
+            "forget_memory" -> parseForgetMemory(action, type)
             "done", "answer", "finish", "finish_task" -> ParseResult.Ok(FinishAction(action.optString("summary").ifBlank { action.optString("say").ifBlank { action.optString("answer") } }.trim().take(600)))
             else -> ParseResult.Error("Unsupported action type: ${type.take(30)}", type)
         } } catch (_: Exception) { ParseResult.Error("Invalid action arguments.", type) }
@@ -311,6 +349,43 @@ object ActionParser {
     private fun parseRemove(a: JSONObject, rawName: String): ParseResult { val hasTarget = listOf("target", "drawing_id", "kind", "id").any { a.optString(it).isNotBlank() }; if (!hasTarget && !optBool(a, "all")) return ParseResult.Error("target is required (drawing id, last, all, or shape kind).", rawName); return ParseResult.Ok(RemoveDrawingAction(DrawingValidator.parseSelector(a))) }
     private fun parseKeep(a: JSONObject, rawName: String): ParseResult = ParseResult.Ok(KeepDrawingAction(DrawingValidator.parseSelector(a)))
     private fun parsePlan(a: JSONObject, rawName: String): ParseResult { val arr = a.optJSONArray("steps") ?: return ParseResult.Error("steps array is required.", rawName); val steps = ArrayList<String>(); for (i in 0 until minOf(arr.length(), 8)) { val s = arr.optString(i).trim().replace(Regex("\\s+"), " "); if (s.isNotEmpty()) steps += s.take(90) }; if (steps.isEmpty()) return ParseResult.Error("steps must contain at least one non-empty step.", rawName); val active = optInt(a, "active_step")?.let { if (it >= 1) it - 1 else 0 }; val legacy = optInt(a, "step")?.let { if (it >= 0) it else null }; return ParseResult.Ok(PlanAction(steps, active ?: legacy)) }
+
+    private fun parseSearchMemory(a: JSONObject, rawName: String): ParseResult {
+        val query = a.optString("query").trim().take(160)
+        val purpose = a.optString("purpose").trim().take(200)
+        val fields = ArrayList<String>()
+        val arr = a.optJSONArray("requested_fields") ?: a.optJSONArray("requestedFields")
+        if (arr != null) {
+            for (i in 0 until minOf(arr.length(), 16)) {
+                val f = arr.optString(i).trim().take(80)
+                if (f.isNotEmpty()) fields += f
+            }
+        }
+        if (query.isEmpty() && fields.isEmpty()) {
+            return ParseResult.Error("requested_fields or query is required.", rawName)
+        }
+        val localOnly = when {
+            a.has("local_only") && !a.isNull("local_only") -> optBool(a, "local_only")
+            a.has("localOnly") && !a.isNull("localOnly") -> optBool(a, "localOnly")
+            else -> null
+        }
+        return ParseResult.Ok(SearchMemoryAction(query, fields, purpose, localOnly))
+    }
+
+    private fun parseSaveMemory(a: JSONObject, rawName: String, isUpdate: Boolean): ParseResult {
+        val key = a.optString("key").trim().take(80)
+        if (key.isEmpty()) return ParseResult.Error("key is required.", rawName)
+        val value = a.optString("value").trim()
+        if (value.isEmpty()) return ParseResult.Error("value is required.", rawName)
+        if (value.length > 2000) return ParseResult.Error("value is too long (max 2000 chars).", rawName)
+        return ParseResult.Ok(if (isUpdate) UpdateMemoryAction(key, value) else SaveMemoryAction(key, value))
+    }
+
+    private fun parseForgetMemory(a: JSONObject, rawName: String): ParseResult {
+        val key = a.optString("key").trim().take(80)
+        if (key.isEmpty()) return ParseResult.Error("key is required.", rawName)
+        return ParseResult.Ok(ForgetMemoryAction(key))
+    }
 
     private fun optElementId(a: JSONObject): String? = a.optString("element_id").ifBlank { a.optString("elementId") }.ifBlank { a.optString("element") }.trim().uppercase().takeIf { it.isNotEmpty() }
     private fun optVersion(a: JSONObject): Int? = optInt(a, "screen_version") ?: optInt(a, "screenVersion") ?: optInt(a, "version")

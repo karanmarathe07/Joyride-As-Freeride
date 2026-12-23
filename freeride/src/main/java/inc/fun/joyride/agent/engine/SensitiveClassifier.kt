@@ -194,6 +194,14 @@ class ApprovedValues {
 
     fun resolve(ref: String): String? = values[ref.trim()]
 
+    fun remove(ref: String) {
+        values.remove(ref.trim())
+    }
+
+    fun removeByPrefix(prefix: String) {
+        values.keys.removeAll { it.startsWith(prefix) }
+    }
+
     fun clear() = values.clear()
 
     fun has(ref: String): Boolean = values.containsKey(ref.trim())

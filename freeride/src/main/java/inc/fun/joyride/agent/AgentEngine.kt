@@ -131,7 +131,7 @@ internal class AgentEngine(private val env: SessionEnv) {
                 if (turns == 1) "Observing" else "Thinking",
             )
             val state = env.runtime.capture(includeOcr = null, reason = "rest_prompt")
-            val snapshot = state.snapshot
+            val snapshot = PrivacyMasker.redactLocalValues(state.snapshot, env.memoryCache.localOnlyValues())
             env.memory.noteApp(snapshot.packageName, snapshot.appLabel)
             val rawFrame = env.capture.latest() ?: state.frame
             // Defense in depth: never attach a frame whose sensitive regions could not be masked
@@ -140,7 +140,7 @@ internal class AgentEngine(private val env: SessionEnv) {
                 PrivacyMasker.mustWithhold(PrivacyMasker.plan(snapshot), snapshot, it.width, it.height)
             }
             val useImage = frame != null && provider.id != "groq"
-            val messages = buildMessages(task, answerOnly, provider, state.snapshot.promptText(32, state.profileHints), frame.takeIf { useImage })
+            val messages = buildMessages(task, answerOnly, provider, snapshot.promptText(32, state.profileHints), frame.takeIf { useImage })
 
             val reply = try {
                 withContext(Dispatchers.IO) { ModelClient.chat(provider, key, model, messages) }
@@ -174,9 +174,10 @@ internal class AgentEngine(private val env: SessionEnv) {
             }
             if (actions.length() == 0) {
                 val answer = say.ifBlank { lastSay ?: "Done." }
+                actionLog.clear()
+                env.executor.clearTaskMemory("rest_complete")
                 env.memory.startNextTask(answer)
                 ui.phase("Done. Waiting for the next command")
-                env.memory.startNextTask(answer)
                 continue
             }
 
@@ -198,8 +199,12 @@ internal class AgentEngine(private val env: SessionEnv) {
                 }
                 val result = outcome.result
                 env.memory.noteApp(outcome.state.snapshot.packageName, outcome.state.snapshot.appLabel)
+                val safeMsg = inc.`fun`.joyride.agent.memory.MemoryPrivacy.redact(
+                    result.message.take(90),
+                    env.memoryCache.activeValuesForRedaction(),
+                )
                 actionLog.addLast(
-                    "${describeAgentAction(action)} -> ${result.status} (${result.message.take(90)})",
+                    "${describeAgentAction(action)} -> ${result.status} ($safeMsg)",
                 )
                 trimLog()
                 if (result.status == "answer_only") {
@@ -224,11 +229,15 @@ internal class AgentEngine(private val env: SessionEnv) {
                 return
             }
             if (interrupted) {
+                actionLog.clear()
+                env.executor.clearTaskMemory("rest_interrupted")
                 ui.toast("Stopped.")
                 finishWithMessage(null)
                 return
             }
             if (hardFailure != null) {
+                actionLog.clear()
+                env.executor.clearTaskMemory("rest_failure")
                 finishWithMessage(hardFailure)
                 return
             }
@@ -237,6 +246,8 @@ internal class AgentEngine(private val env: SessionEnv) {
                 if (say.isBlank()) ui.announce(summary.take(240))
                 emit(AgentPhase.DONE, summary, "Done")
                 ui.phase("Done. Waiting for the next command")
+                actionLog.clear()
+                env.executor.clearTaskMemory("rest_finish")
                 env.memory.startNextTask(summary)
                 continue
             }
@@ -265,6 +276,8 @@ internal class AgentEngine(private val env: SessionEnv) {
     }
 
     private suspend fun finishWithMessage(message: String?, toast: String? = null) {
+        actionLog.clear()
+        env.executor.clearTaskMemory("rest_end")
         if (!env.memory.finished && !message.isNullOrBlank()) env.memory.startNextTask(message)
         emit(AgentPhase.DONE, message.orEmpty(), "Done")
         if (!toast.isNullOrBlank()) ui.toast(toast)
@@ -298,6 +311,8 @@ internal class AgentEngine(private val env: SessionEnv) {
             append(screenText).append("\n")
             val context = env.memory.contextSummary(1200)
             if (context.isNotBlank()) append("\nTask memory:\n").append(context).append("\n")
+            val memContext = env.memoryCache.peekRestContext()
+            if (memContext.isNotBlank()) append("\nRetrieved personal memory (active task only):\n").append(memContext).append("\n")
             if (actionLog.isNotEmpty()) {
                 append("\nActions already tried:\n")
                 for (entry in actionLog) append("- ").append(entry).append("\n")

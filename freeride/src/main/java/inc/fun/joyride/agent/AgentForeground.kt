@@ -240,6 +240,7 @@ class AgentForeground : Service() {
         }
         _progress.value = TaskProgress(updatedAt = SystemClock.elapsedRealtime())
         inc.`fun`.joyride.agent.realtime.RealtimeMetrics.reset()
+        inc.`fun`.joyride.agent.memory.MemoryMetrics.reset()
         try {
             screen.set(ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds)
             val provider = AgentSettings.provider(applicationContext)
@@ -261,8 +262,10 @@ class AgentForeground : Service() {
             val projection = projectionManager.getMediaProjection(Activity.RESULT_OK, projectionData)
                 ?: throw IllegalStateException("No screen capture")
             var runtimeRef: ScreenRuntime? = null
+            val memoryCache = inc.`fun`.joyride.agent.memory.TaskMemoryCache()
             fun privacyPlan(): PrivacyMaskPlan? {
-                val snap = runtimeRef?.current()?.snapshot ?: return null
+                val raw = runtimeRef?.current()?.snapshot ?: return null
+                val snap = PrivacyMasker.redactLocalValues(raw, memoryCache.localOnlyValues())
                 return PrivacyMasker.plan(snap)
             }
             val cap = ScreenCapture(
@@ -274,9 +277,12 @@ class AgentForeground : Service() {
                     else drawing + plan.screenRects.map { r -> Rect(r.left, r.top, r.right, r.bottom) }
                 },
                 privacyWithhold = { fw, fh ->
-                    val snap = runtimeRef?.current()?.snapshot
-                    // No snapshot yet means the screen content is unknown: withhold until observed.
-                    snap == null || PrivacyMasker.mustWithhold(PrivacyMasker.plan(snap), snap, fw, fh)
+                    val raw = runtimeRef?.current()?.snapshot
+                    if (raw == null) true
+                    else {
+                        val snap = PrivacyMasker.redactLocalValues(raw, memoryCache.localOnlyValues())
+                        PrivacyMasker.mustWithhold(PrivacyMasker.plan(snap), snap, fw, fh)
+                    }
                 },
             ) {
                 main.post { end("Screen sharing stopped") }
@@ -303,7 +309,24 @@ class AgentForeground : Service() {
             }
             // The Live engine owns the session deadline, including user-approved extensions.
             val budget = if (live) TaskBudget(maxDurationMs = Long.MAX_VALUE) else TaskBudget()
-            val memory = TaskMemory(budget, SystemClock.elapsedRealtime()) { SystemClock.elapsedRealtime() }
+            val tempDisabled = AgentSettings.consumeTempNoMemory(applicationContext)
+            val memEnabled = AgentSettings.memoryEnabled(applicationContext) && !tempDisabled
+            // Strictly lazy: no Keystore, file, or database access happens here.
+            val personalMemory = if (memEnabled) {
+                inc.`fun`.joyride.agent.memory.PersonalMemoryStore(
+                    inc.`fun`.joyride.agent.memory.KeystoreMemoryBackend(
+                        java.io.File(applicationContext.filesDir, "personal_memory.enc"),
+                    ),
+                )
+            } else null
+            var executorRef: ActionExecutor? = null
+            val memory = TaskMemory(
+                budget = budget,
+                startedAtMs = SystemClock.elapsedRealtime(),
+                clock = { SystemClock.elapsedRealtime() },
+                onObjectiveChanged = { _, _ -> executorRef?.clearTaskMemory("objective_changed") },
+                onTaskCleared = { reason -> executorRef?.clearTaskMemory(reason) },
+            )
             val executor = ActionExecutor(
                 island = island,
                 runtime = screenRuntime,
@@ -318,7 +341,10 @@ class AgentForeground : Service() {
                 selfPackages = setOf(packageName),
                 autoAnnotate = { AgentSettings.autoAnnotate(applicationContext) },
                 annotationDurationMs = { AgentSettings.annotationDurationMs(applicationContext) },
+                personalMemory = personalMemory,
+                memoryCache = memoryCache,
             )
+            executorRef = executor
             val sessionEnv = SessionEnv(
                 island = island,
                 context = applicationContext,
@@ -334,6 +360,8 @@ class AgentForeground : Service() {
                 live = live,
                 answerOnly = answerOnly,
                 scope = scope,
+                personalMemory = personalMemory,
+                memoryCache = memoryCache,
             )
             env = sessionEnv
             observe()
@@ -549,6 +577,7 @@ class AgentForeground : Service() {
         runCatching { unregisterReceiver(locked) }
         runCatching { env?.close() }
         env = null
+        Log.i("JoyrideMem", "session metrics: " + inc.`fun`.joyride.agent.memory.MemoryMetrics.summaryLine())
         runCatching { capture?.close() }
         capture = null
         controls?.close()

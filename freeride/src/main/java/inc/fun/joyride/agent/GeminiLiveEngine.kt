@@ -137,7 +137,10 @@ internal class GeminiLiveEngine(
             }
         } finally {
             timer.cancel()
+            env.executor.clearTaskMemory("live_end")
+            continuity.clearMemoryResponses()
             Log.i(IncrementalExecutor.TAG, "session metrics: " + RealtimeMetrics.summaryLine())
+            Log.i("JoyrideMem", "session metrics: " + inc.`fun`.joyride.agent.memory.MemoryMetrics.summaryLine())
         }
     }
 
@@ -207,7 +210,10 @@ internal class GeminiLiveEngine(
             return if (retryableSetup) ConnectionResult.RETRY else ConnectionResult.FATAL
         }
 
-        if (!resumed) continuity.responses.clear()
+        if (!resumed) {
+            continuity.responses.clear()
+            continuity.onFreshConnectionStarted()
+        }
         onReady()
         var reconnect = false
         var rotateAt = Long.MAX_VALUE
@@ -341,12 +347,20 @@ internal class GeminiLiveEngine(
                                                 )
                                                 val snap = outcome.state.snapshot
                                                 env.memory.noteApp(snap.packageName, snap.appLabel)
+                                                val isMemoryToolCall = call.name in inc.`fun`.joyride.agent.engine.ToolCatalog.memoryToolNames ||
+                                                    (call.name == "fill_field" && call.args.optString("value_ref").startsWith(inc.`fun`.joyride.agent.memory.TaskMemoryCache.REF_PREFIX))
+                                                if (isMemoryToolCall) continuity.markMemoryAccessed()
                                                 if (outcome.result.finish) {
                                                     finishRequestedAt.set(SystemClock.elapsedRealtime())
                                                     finishTurnComplete.set(false)
+                                                    continuity.clearMemoryResponses()
+                                                    env.executor.clearTaskMemory("live_finish")
                                                     env.memory.startNextTask()
                                                     ui.phase("Done. Ready for the next command")
                                                     emit(AgentPhase.DONE, "Task complete — listening for next command", "Ready")
+                                                }
+                                                if (call.name == "forget_memory" || call.name == "update_memory") {
+                                                    continuity.clearMemoryResponses()
                                                 }
                                                 if (outcome.result.status == "tool_call_budget" ||
                                                     outcome.result.status == "time_budget"
@@ -357,9 +371,15 @@ internal class GeminiLiveEngine(
                                             }
                                         }
                                     }
-                                    continuity.rememberResponse(call.id, payload)
+                                    val isMemoryCall = call.name in inc.`fun`.joyride.agent.engine.ToolCatalog.memoryToolNames ||
+                                        (call.name == "fill_field" && call.args.optString("value_ref").startsWith(inc.`fun`.joyride.agent.memory.TaskMemoryCache.REF_PREFIX))
+                                    continuity.rememberResponse(call.id, payload, isMemoryTool = isMemoryCall)
+                                    val safeMsg = inc.`fun`.joyride.agent.memory.MemoryPrivacy.redact(
+                                        payload.optString("message").take(300),
+                                        env.memoryCache.activeValuesForRedaction(),
+                                    )
                                     if (cached == null) continuity.record("tool", call.name + ": " +
-                                        payload.optString("status") + " " + payload.optString("message").take(300))
+                                        payload.optString("status") + " " + safeMsg, isMemoryTool = isMemoryCall)
                                     if (cancelled.contains(call.id)) return@withLock
                                     val frame = LiveProtocol.toolResponse(
                                         listOf(LiveFunctionResponse(call.id, call.name, payload)),
@@ -381,6 +401,8 @@ internal class GeminiLiveEngine(
                     Log.i(IncrementalExecutor.TAG, "local VOICE STOP detected")
                     player.flush()
                     local.onHardStop()
+                    continuity.clearMemoryResponses()
+                    env.executor.clearTaskMemory("live_stop")
                     env.memory.startNextTask("Stopped")
                     inputText.setLength(0)
                     outputText.setLength(0)
@@ -408,9 +430,15 @@ internal class GeminiLiveEngine(
                         if (finishRequestedAt.get() > 0L && pendingTools.get() == 0) {
                             // A completed task is not the end of a Live session. Resetting the task in
                             // TaskMemory keeps the WebSocket and microphone alive for the user's next command.
+                            // If personal memory was accessed in the completed task, rotate cleanly without
+                            // a resume handle so server-side context cannot carry prior personal facts forward.
                             finishRequestedAt.set(0L)
                             finishTurnComplete.set(false)
                             env.memory.startNextTask()
+                            if (continuity.needsFreshSession && !turnHadAudio) {
+                                reconnect = true
+                                break@loop
+                            }
                             emit(AgentPhase.LISTENING, "Ready for next command", "Listening")
                         }
                         val event = withTimeoutOrNull(100L) { events.receive() } ?: continue@loop
@@ -475,10 +503,15 @@ internal class GeminiLiveEngine(
                                         }
                                     }
                                     if (heard.isNotEmpty()) {
+                                        val prevObj = env.memory.objective
+                                        if (prevObj.isNotBlank() && inc.`fun`.joyride.agent.memory.TaskMemoryCache.isNewObjective(prevObj, heard)) {
+                                            continuity.clearMemoryResponses()
+                                            env.executor.clearTaskMemory("live_objective_changed")
+                                        }
                                         env.memory.setObjective(heard)
                                         ui.phase("Heard: ${heard.take(90)}")
                                         emit(AgentPhase.LISTENING, heard.take(100), "Listening")
-                                        Log.i(IncrementalExecutor.TAG, "partial: \"${heard.take(100)}\"")
+                                        Log.i(IncrementalExecutor.TAG, "partial: \"${inc.`fun`.joyride.agent.memory.MemoryPrivacy.redact(heard.take(100), env.memoryCache.activeValuesForRedaction())}\"")
                                         // Incremental path: safe clauses can commit while the user is still speaking.
                                         local.onPartial(heard)
                                     }
@@ -516,7 +549,7 @@ internal class GeminiLiveEngine(
                                         turnHadAudio = false
                                     } else {
                                         val finalHeard = inputText.toString().trim()
-                                        Log.i(IncrementalExecutor.TAG, "turnComplete heard=\"${finalHeard.take(100)}\"")
+                                        Log.i(IncrementalExecutor.TAG, "turnComplete heard=\"${inc.`fun`.joyride.agent.memory.MemoryPrivacy.redact(finalHeard.take(100), env.memoryCache.activeValuesForRedaction())}\"")
                                         local.onFinal(finalHeard)
                                         local.onTurnComplete()
                                         continuity.record("user", inputText.toString())
@@ -781,7 +814,8 @@ internal class GeminiLiveEngine(
             if (frame.sequence == lastSeq) return false
             // Withhold any frame that still contains an unmaskable sensitive region or a
             // mismatched orientation, even if it reached the cache before the snapshot updated.
-            env.runtime.current()?.snapshot?.let { snap ->
+            env.runtime.current()?.snapshot?.let { raw ->
+                val snap = PrivacyMasker.redactLocalValues(raw, env.memoryCache.localOnlyValues())
                 if (PrivacyMasker.mustWithhold(PrivacyMasker.plan(snap), snap, frame.width, frame.height)) return false
             }
             val now = SystemClock.elapsedRealtime()

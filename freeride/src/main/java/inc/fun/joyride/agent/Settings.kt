@@ -156,6 +156,23 @@ object AgentSettings {
     fun setWakeReturn(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("wake_return", value).apply()
 
+    /** Master switch for on-demand personal memory tools. Does not load any stored memories. */
+    fun memoryEnabled(context: Context): Boolean = prefs(context).getBoolean("memory_enabled", true)
+    fun setMemoryEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("memory_enabled", value).apply()
+
+    /** One-shot flag to start the next session without personal memory access. */
+    fun tempNoMemory(context: Context): Boolean = prefs(context).getBoolean("memory_temp_off", false)
+    fun setTempNoMemory(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("memory_temp_off", value).apply()
+
+    /** Consumes the one-shot temporary-no-memory flag when a session begins. */
+    fun consumeTempNoMemory(context: Context): Boolean {
+        val active = tempNoMemory(context)
+        if (active) setTempNoMemory(context, false)
+        return active
+    }
+
     fun problem(context: Context): String? {
         val p = provider(context)
         if (apiKey(context, p.id).isBlank()) return "Add your ${p.label} API key in Model settings."

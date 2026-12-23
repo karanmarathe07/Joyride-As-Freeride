@@ -38,6 +38,8 @@ class TaskMemory(
     val budget: TaskBudget = TaskBudget(),
     private val startedAtMs: Long,
     private val clock: () -> Long,
+    private val onObjectiveChanged: ((previous: String, next: String) -> Unit)? = null,
+    private val onTaskCleared: ((reason: String) -> Unit)? = null,
 ) {
     private val records = ArrayDeque<ActionRecord>()
     private val loopCounts = HashMap<String, Int>()
@@ -90,7 +92,16 @@ class TaskMemory(
         private set
 
     fun setObjective(text: String) {
-        if (text.isNotBlank()) objective = text.trim().take(500)
+        if (text.isBlank()) return
+        val next = text.trim().take(500)
+        val previous = objective
+        if (previous.isNotBlank() && inc.`fun`.joyride.agent.memory.TaskMemoryCache.isNewObjective(previous, next)) {
+            records.clear()
+            lastRecord = null
+            lastError = ""
+            onObjectiveChanged?.invoke(previous, next)
+        }
+        objective = next
     }
 
     fun noteApp(packageName: String, appLabel: String) {
@@ -128,7 +139,12 @@ class TaskMemory(
     }
 
     fun startNextTask(objective: String = "") {
-        if (objective.isNotBlank()) setObjective(objective)
+        onTaskCleared?.invoke("next_task")
+        if (objective.isNotBlank()) {
+            this.objective = objective.trim().take(500)
+        }
+        records.clear()
+        lastRecord = null
         finished = false
         finishSummary = ""
         plan = emptyList()

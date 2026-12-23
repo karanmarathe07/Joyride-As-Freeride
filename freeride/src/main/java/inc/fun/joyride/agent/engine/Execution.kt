@@ -16,6 +16,8 @@ import org.json.JSONObject
 data class ExecutionOutcome(
     val result: ActionResult,
     val state: ScreenState,
+    val includeScreen: Boolean = true,
+    private val localValuesToRedact: Set<String> = emptySet(),
 ) {
     /** JSON returned as the Gemini Live function response (also useful for diagnostics/tests). */
     fun toolPayload(maxElements: Int = 24): JSONObject {
@@ -35,12 +37,14 @@ data class ExecutionOutcome(
         if (result.verifyMs > 0) o.put("verifyMs", result.verifyMs)
         if (result.recoveryAttempts > 0) o.put("recoveryAttempts", result.recoveryAttempts)
         result.data?.let { o.put("data", it) }
-        val snap = state.snapshot
-        o.put("screen", snap.briefJson(
-            includeElements = true,
-            maxElements = maxElements,
-            appHints = state.profileHints,
-        ))
+        if (includeScreen) {
+            val snap = PrivacyMasker.redactLocalValues(state.snapshot, localValuesToRedact)
+            o.put("screen", snap.briefJson(
+                includeElements = true,
+                maxElements = maxElements,
+                appHints = state.profileHints,
+            ))
+        }
         return o
     }
 }
@@ -72,6 +76,10 @@ internal fun actionName(action: AgentAction): String = when (action) {
     StopDrawingAction -> "stop_drawing"
     is KeepDrawingAction -> "keep_drawing"
     is PlanAction -> "set_plan"
+    is SearchMemoryAction -> "search_memory"
+    is SaveMemoryAction -> "save_memory"
+    is UpdateMemoryAction -> "update_memory"
+    is ForgetMemoryAction -> "forget_memory"
     is FinishAction -> "finish_task"
 }
 
@@ -113,6 +121,9 @@ internal class ActionExecutor(
     private val selfPackages: Set<String>,
     private val autoAnnotate: () -> Boolean = { true },
     private val annotationDurationMs: () -> Long = { 10_000L },
+    private val personalMemory: inc.`fun`.joyride.agent.memory.PersonalMemoryStore? = null,
+    private val memoryCache: inc.`fun`.joyride.agent.memory.TaskMemoryCache = inc.`fun`.joyride.agent.memory.TaskMemoryCache(),
+    private val onMemoryCleared: (() -> Unit)? = null,
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private data class DispatchResult(
@@ -147,8 +158,21 @@ internal class ActionExecutor(
     private val autoGate = AutoAnnotationGate(clock)
     private val formTracker = FormTracker()
     private val approvedValues = ApprovedValues()
+    private val memoryHandler = inc.`fun`.joyride.agent.memory.MemoryToolHandler(
+        store = personalMemory,
+        cache = memoryCache,
+        approvedValues = approvedValues,
+        onMemoryInvalidated = { onMemoryCleared?.invoke() },
+        clock = clock,
+    )
 
     fun registerApprovedValue(ref: String, value: String) = approvedValues.register(ref, value)
+
+    /** Clears all task-scoped memory values, opaque `mem:*` refs and pending REST handoff data. */
+    fun clearTaskMemory(reason: String = "cleared") {
+        memoryCache.clear(approvedValues)
+        onMemoryCleared?.invoke()
+    }
 
     private fun now(): Long = clock()
 
@@ -171,7 +195,10 @@ internal class ActionExecutor(
         island.awaitRunning()
         island.action.value = action
         return try {
-            executeRunning(action, countToolCall)
+            val raw = executeRunning(action, countToolCall)
+            val secrets = memoryCache.localOnlyValues()
+            if (secrets.isEmpty() || !raw.includeScreen) raw
+            else raw.copy(localValuesToRedact = secrets)
         } finally {
             if (island.action.compareAndSet(action, null)) island.application.value = null
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) { controller.restoreIsland() }
@@ -201,6 +228,8 @@ internal class ActionExecutor(
             is RedoAnnotationAction, is StopDrawingAction, is KeepDrawingAction ->
                 executeDrawing(action, countToolCall)
             is PlanAction -> executePlan(action, countToolCall)
+            is SearchMemoryAction, is SaveMemoryAction, is UpdateMemoryAction, is ForgetMemoryAction ->
+                executeMemory(action, countToolCall)
             is FinishAction -> executeFinish(action, countToolCall)
             else -> executeMutation(action, countToolCall)
         }
@@ -471,11 +500,38 @@ internal class ActionExecutor(
         return ExecutionOutcome(result, state)
     }
 
+    // ---------------------------------------------------------------- on-demand memory
+
+    private suspend fun executeMemory(action: AgentAction, countToolCall: Boolean): ExecutionOutcome {
+        val objective = memory.objective
+        val formFields = formTracker.latest()?.fields.orEmpty()
+        val result = when (action) {
+            is SearchMemoryAction -> memoryHandler.search(action, objective, formFields)
+            is SaveMemoryAction -> memoryHandler.save(action, objective)
+            is UpdateMemoryAction -> memoryHandler.update(action, objective)
+            is ForgetMemoryAction -> memoryHandler.forget(action, objective)
+            else -> ActionResult(false, actionName(action), "invalid", "Unsupported memory action.")
+        }
+        val state = runtime.current() ?: ScreenState(
+            captured = CapturedScreen(ScreenSnapshot(), emptyMap()),
+            frame = null,
+            profileHints = "",
+            capturedAtUptime = 0L,
+        )
+        memory.recordResult(
+            actionKey = action.loopKey(), summary = action.summary(), result = result,
+            baselineSignature = state.snapshot.signature, screenSignature = state.snapshot.signature,
+            isMutation = false, countMutation = false, countToolCall = countToolCall,
+        )
+        return ExecutionOutcome(result, state, includeScreen = false)
+    }
+
     // ---------------------------------------------------------------- finish
 
     private suspend fun executeFinish(action: FinishAction, countToolCall: Boolean): ExecutionOutcome {
         val started = now()
         val summary = action.summary.ifBlank { "Task finished." }
+        clearTaskMemory("finish")
         memory.startNextTask(summary)
         val state = currentState()
         val snap = state.snapshot

@@ -26,6 +26,8 @@ internal class SessionEnv(
     val live: Boolean,
     val answerOnly: Boolean,
     private val scope: CoroutineScope,
+    val personalMemory: inc.`fun`.joyride.agent.memory.PersonalMemoryStore? = null,
+    val memoryCache: inc.`fun`.joyride.agent.memory.TaskMemoryCache = inc.`fun`.joyride.agent.memory.TaskMemoryCache(),
 ) : AutoCloseable {
     private val extras = ArrayList<AutoCloseable>()
 
@@ -39,6 +41,7 @@ internal class SessionEnv(
     /** Local “Stop <assistant>” recognition: stop drawing, automation and late model work. */
     fun voiceStopped() {
         interruptForBargeIn()
+        executor.clearTaskMemory("voice_stop")
         ui.phase("Stopping…")
         runCatching {
             ui.onProgress(TaskProgress(
@@ -67,6 +70,7 @@ internal class SessionEnv(
             copy
         }
         closeList.forEach { runCatching { it.close() } }
+        runCatching { executor.clearTaskMemory("session_close") }
         runCatching { runtime.close() }
     }
 }

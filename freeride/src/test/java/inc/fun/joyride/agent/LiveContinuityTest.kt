@@ -39,4 +39,35 @@ class LiveContinuityTest {
         assertFalse(state.responses.containsKey("tap-1"))
         assertTrue(state.responses.containsKey("call-149"))
     }
+
+    @Test fun clearMemoryResponsesDropsMemoryTaskContextAndInvalidatesResumeHandle() {
+        val state = LiveContinuity()
+        state.updateHandle(JSONObject("""{"sessionResumptionUpdate":{"resumable":true,"newHandle":"resume-abc"}}"""))
+        // Prior ordinary task turn is preserved.
+        state.record("user", "Open Maps")
+        state.record("tool", "open_app: verified")
+
+        // Task that accesses personal memory.
+        state.rememberResponse("mem-1", JSONObject("""{"ok":true,"status":"retrieved","data":{"fields":{"education.university":"IIT Bombay"}}}"""), isMemoryTool = true)
+        state.rememberResponse("tap-2", JSONObject("""{"ok":true,"status":"verified"}"""), isMemoryTool = false)
+        state.record("user", "What is my college name?")
+        state.record("model", "Your college is IIT Bombay.")
+        state.record("tool", "search_memory: retrieved Retrieved 1 requested field(s).")
+
+        state.clearMemoryResponses()
+
+        assertFalse(state.responses.containsKey("mem-1"))
+        assertTrue(state.responses.containsKey("tap-2"))
+        assertNull(state.handle)
+        assertTrue(state.needsFreshSession)
+        // Must refuse new resume handle until a fresh connection starts.
+        state.updateHandle(JSONObject("""{"sessionResumptionUpdate":{"resumable":true,"newHandle":"resume-stale"}}"""))
+        assertNull(state.handle)
+        assertFalse(state.context().contains("IIT Bombay"))
+        assertFalse(state.context().contains("search_memory:"))
+        assertTrue(state.context().contains("open_app: verified"))
+
+        state.onFreshConnectionStarted()
+        assertFalse(state.needsFreshSession)
+    }
 }

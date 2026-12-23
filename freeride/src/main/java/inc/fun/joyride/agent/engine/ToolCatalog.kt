@@ -7,11 +7,16 @@ import org.json.JSONObject
 object ToolCatalog {
     const val MODEL_DEFAULT = "gemini-3.1-flash-live-preview"
 
+    val memoryToolNames: Set<String> = setOf(
+        "search_memory", "save_memory", "update_memory", "forget_memory",
+    )
+
     val toolNames: List<String> = listOf(
         "read_screen", "inspect_form", "fill_field", "tap_element", "long_press_element", "tap_at", "type_text", "press_key",
         "scroll", "swipe", "open_app", "wait", "show_guidance", "annotate_element", "draw_shape",
         "draw_diagram", "style_drawing", "transform_drawing", "remove_drawing", "clear_drawings",
-        "keep_drawing", "set_plan", "finish_task",
+        "keep_drawing", "set_plan", "search_memory", "save_memory", "update_memory", "forget_memory",
+        "finish_task",
     )
 
     fun functionDeclarations(): JSONArray {
@@ -38,6 +43,10 @@ object ToolCatalog {
         arr.put(clearDrawings())
         arr.put(keepDrawing())
         arr.put(setPlan())
+        arr.put(searchMemory())
+        arr.put(saveMemory())
+        arr.put(updateMemory())
+        arr.put(forgetMemory())
         arr.put(finishTask())
         return arr
     }
@@ -334,6 +343,36 @@ object ToolCatalog {
             "Publish or update a short local plan shown in the progress UI. For multi-step tasks call before acting and again when moving to a different step.",
             schema(props, listOf("steps")),
         )
+    }
+
+    private fun searchMemory(): JSONObject {
+        val props = obj(
+            "query" to str("Short keyword if fields unknown."),
+            "requested_fields" to JSONObject().put("type", "ARRAY").put("description", "Exact dot-path keys needed.")
+                .put("items", JSONObject().put("type", "STRING")),
+            "purpose" to str("Why the user's task requires them."),
+            "local_only" to bool("Return value_ref for fill_field instead of raw values."),
+        )
+        return fn(
+            "search_memory",
+            "On-demand lookup of required personal facts only. Do not call unless the task cannot be completed without stored info.",
+            schema(props, listOf("purpose")),
+        )
+    }
+
+    private fun saveMemory(): JSONObject {
+        val props = obj("key" to str("Dot-path key."), "value" to str("Value to store."))
+        return fn("save_memory", "Save a personal fact requested by the user. Never store secrets.", schema(props, listOf("key", "value")))
+    }
+
+    private fun updateMemory(): JSONObject {
+        val props = obj("key" to str("Existing dot-path key."), "value" to str("New value."))
+        return fn("update_memory", "Update an existing memory fact when the user asks.", schema(props, listOf("key", "value")))
+    }
+
+    private fun forgetMemory(): JSONObject {
+        val props = obj("key" to str("Dot-path key to delete."))
+        return fn("forget_memory", "Delete a stored memory fact when the user asks.", schema(props, listOf("key")))
     }
 
     private fun finishTask(): JSONObject {

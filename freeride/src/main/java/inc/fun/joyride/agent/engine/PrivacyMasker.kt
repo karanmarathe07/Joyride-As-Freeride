@@ -190,6 +190,53 @@ object PrivacyMasker {
         return safeLines to safeBlocks
     }
 
+    /**
+     * Redacts locally-resolved personal memory values (from `search_memory(local_only=true)` /
+     * `fill_field(value_ref="mem:...")`) from a snapshot before it is turned into `briefJson()`,
+     * `promptText()`, or passed to `plan()` for screenshot masking.
+     *
+     * Keeps element bounds, role and id intact so `plan()` automatically blacks out the field in
+     * outgoing screenshots while hiding the raw personal text from the model.
+     */
+    fun redactLocalValues(snapshot: ScreenSnapshot, localValues: Set<String>): ScreenSnapshot {
+        if (localValues.isEmpty()) return snapshot
+        val needles = localValues.map { it.trim().lowercase(Locale.ROOT) }.filter { it.length >= 3 }.distinct()
+        if (needles.isEmpty()) return snapshot
+        fun hits(text: String): Boolean {
+            if (text.isEmpty()) return false
+            val lower = text.lowercase(Locale.ROOT)
+            return needles.any { lower.contains(it) }
+        }
+        var changed = false
+        val safeElements = snapshot.elements.map { el ->
+            val hitText = hits(el.text)
+            val hitState = hits(el.stateDescription)
+            val hitDesc = hits(el.description)
+            val hitSelected = hits(el.selectedText)
+            if (!hitText && !hitState && !hitDesc && !hitSelected) el
+            else {
+                changed = true
+                el.copy(
+                    text = if (hitText) "" else el.text,
+                    stateDescription = if (hitState) "" else el.stateDescription,
+                    description = if (hitDesc) "" else el.description,
+                    selectedText = if (hitSelected) "" else el.selectedText,
+                    sensitive = true,
+                    valueTruncated = false,
+                )
+            }
+        }
+        val safeOcr = snapshot.ocrLines.filterNot { hits(it.text) }
+        if (safeOcr.size != snapshot.ocrLines.size) changed = true
+        val safeBlocks = snapshot.ocrBlocks.filterNot { hits(it.text) }
+        if (safeBlocks.size != snapshot.ocrBlocks.size) changed = true
+        return if (!changed) snapshot else snapshot.copy(
+            elements = safeElements,
+            ocrLines = safeOcr,
+            ocrBlocks = safeBlocks,
+        )
+    }
+
     /** Safe description for logs and diagnostics. Never contains field values. */
     fun describe(plan: PrivacyMaskPlan): String =
         if (plan.withholdFrame) "withhold:${plan.reason}"

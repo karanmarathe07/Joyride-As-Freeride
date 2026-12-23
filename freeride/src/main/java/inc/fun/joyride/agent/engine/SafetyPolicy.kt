@@ -77,7 +77,8 @@ object SafetyPolicy {
             is TypeTextAction -> classifyType(action, snapshot, profile)
             is FillFieldAction -> classifyFill(action, snapshot, profile)
             is PressKeyAction -> classifyKey(action, snapshot, profile)
-            is InspectFormAction -> PolicyDecision.Allow
+            is InspectFormAction, is SearchMemoryAction, is SaveMemoryAction,
+            is UpdateMemoryAction, is ForgetMemoryAction -> PolicyDecision.Allow
             is OpenAppAction -> PolicyDecision.Allow
             is ScrollAction, is SwipeAction, is WaitAction, is ReadScreenAction,
             is GuidanceAction, is PlanAction, is FinishAction,

@@ -91,6 +91,57 @@ class ActionParserTest {
         err(ActionParser.parseToolCall("press_key", JSONObject("""{}""")))
     }
 
+    @Test fun memoryToolsParseAndNeverExposeRawValues() {
+        val search = ok(
+            ActionParser.parseToolCall(
+                "search_memory",
+                JSONObject("""{"requested_fields":["education.university"],"purpose":"Answer college question","local_only":false}"""),
+            ),
+        ) as SearchMemoryAction
+        assertEquals(listOf("education.university"), search.requestedFields)
+        assertEquals(false, search.localOnly)
+        assertFalse(search.summary().contains("university"))
+
+        val searchJson = ok(
+            ActionParser.parseJsonAction(
+                JSONObject("""{"type":"search_memory","query":"email","requested_fields":["contact.email"],"purpose":"Fill form","local_only":true}"""),
+            ),
+        ) as SearchMemoryAction
+        assertEquals(true, searchJson.localOnly)
+        assertEquals(listOf("contact.email"), searchJson.requestedFields)
+
+        err(ActionParser.parseToolCall("search_memory", JSONObject("""{"purpose":"nothing specified"}""")))
+
+        val save = ok(
+            ActionParser.parseToolCall(
+                "save_memory",
+                JSONObject("""{"key":"education.university","value":"IIT Bombay"}"""),
+            ),
+        ) as SaveMemoryAction
+        assertEquals("education.university", save.key)
+        assertEquals("IIT Bombay", save.value)
+        assertFalse(save.summary().contains("IIT Bombay"))
+        assertFalse(save.loopKey().contains("IIT Bombay"))
+
+        val update = ok(
+            ActionParser.parseJsonAction(
+                JSONObject("""{"type":"update_memory","key":"address.current.city","value":"Pune"}"""),
+            ),
+        ) as UpdateMemoryAction
+        assertFalse(update.summary().contains("Pune"))
+        assertFalse(update.loopKey().contains("Pune"))
+
+        val forget = ok(
+            ActionParser.parseToolCall("forget_memory", JSONObject("""{"key":"contact.email"}""")),
+        ) as ForgetMemoryAction
+        assertEquals("contact.email", forget.key)
+
+        err(ActionParser.parseToolCall("save_memory", JSONObject("""{"key":"","value":"x"}""")))
+        err(ActionParser.parseToolCall("save_memory", JSONObject("""{"key":"a.b","value":""}""")))
+        err(ActionParser.parseToolCall("save_memory", JSONObject().put("key", "a.b").put("value", "x".repeat(2001))))
+        err(ActionParser.parseToolCall("forget_memory", JSONObject("""{}""")))
+    }
+
     @Test fun scrollAndSwipeValidation() {
         val scroll = ok(
             ActionParser.parseToolCall("scroll", JSONObject("""{"direction":"down"}""")),

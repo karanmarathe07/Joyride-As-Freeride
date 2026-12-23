@@ -22,7 +22,9 @@ import inc.`fun`.joyride.wake.PersonalWake
 private enum class Page(val title: String) {
     WELCOME("Welcome"), PROVIDER("AI provider"), MODEL("Model settings"),
     ACCESS("App permissions"), READY("You’re ready!"), HOME("Freeride"),
-    WAKE("Voice & wake word"), PRIVACY("Privacy & safety"), ABOUT("About Freeride")
+    WAKE("Voice & wake word"), PRIVACY("Privacy & safety"),
+    MEMORY("Personal memory"), MEMORY_MANAGE("Manage memories"),
+    ABOUT("About Freeride")
 }
 
 internal class FreerideUi(
@@ -48,6 +50,7 @@ internal class FreerideUi(
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             when {
+                page == Page.MEMORY_MANAGE -> show(Page.MEMORY)
                 page == Page.MODEL && (setup || fromProviders) -> show(Page.PROVIDER)
                 !setup -> home()
                 page == Page.PROVIDER -> show(Page.WELCOME)
@@ -228,6 +231,8 @@ internal class FreerideUi(
                 }
                 Page.WAKE -> body.wake()
                 Page.PRIVACY -> body.privacy()
+                Page.MEMORY -> body.memorySettings()
+                Page.MEMORY_MANAGE -> body.manageMemories()
                 Page.ABOUT -> body.about()
                 else -> Unit
             }
@@ -321,6 +326,7 @@ internal class FreerideUi(
         row(Page.WAKE.title, R.drawable.menu_mic) { show(Page.WAKE) }
         row(Page.ACCESS.title, R.drawable.menu_access) { show(Page.ACCESS) }
         row(Page.PRIVACY.title, R.drawable.menu_privacy) { show(Page.PRIVACY) }
+        row(Page.MEMORY.title, R.drawable.menu_privacy) { show(Page.MEMORY) }
         row("Check for updates", R.drawable.menu_update) { openUrl("$repo/releases/latest") }
         row(Page.ABOUT.title, R.drawable.menu_info) { show(Page.ABOUT) }
         popup.showAsDropDown(anchor, 0, 0, Gravity.END)
@@ -629,7 +635,208 @@ internal class FreerideUi(
         put(label("Your controls", 18, ink), 32)
         put(label("Idle wake-word detection runs on this device. Stop from the notification or home screen at any time, or use the floating Stop button while listening."))
         space()
+        put(host.pill("Personal memory", false) { show(Page.MEMORY) })
         put(host.pill("Review app permissions", false) { show(Page.ACCESS) })
+    }
+
+    /**
+     * Personal Memory settings overview. Strictly lazy: never opens Keystore or reads
+     * `personal_memory.enc` when entering this page or any ordinary settings screen.
+     */
+    private fun LinearLayout.memorySettings() {
+        put(label("Personal memory stays encrypted on this phone and is never injected automatically. It is accessed only when a command genuinely needs a stored fact.", 14), 16)
+        val enableSwitch = Switch(host).apply {
+            text = "Enable personal memory"
+            textSize = 16f
+            minimumHeight = host.dp(52)
+            switchPadding = host.dp(12)
+            setTextColor(ink)
+            isChecked = AgentSettings.memoryEnabled(host)
+            setOnCheckedChangeListener { _, on -> AgentSettings.setMemoryEnabled(host, on) }
+        }
+        put(enableSwitch, 22)
+        val tempSwitch = Switch(host).apply {
+            text = "Temporary session without memory"
+            textSize = 16f
+            minimumHeight = host.dp(52)
+            switchPadding = host.dp(12)
+            setTextColor(ink)
+            isChecked = AgentSettings.tempNoMemory(host)
+            setOnCheckedChangeListener { _, on -> AgentSettings.setTempNoMemory(host, on) }
+        }
+        put(tempSwitch, 12)
+        put(label("When enabled, the next session runs with personal memory completely disabled, then resets automatically.", 14), 6)
+        space()
+        put(host.pill("Manage memories") { show(Page.MEMORY_MANAGE) }, 22)
+    }
+
+    /**
+     * Explicit user-initiated memory manager. Only this screen loads entries from the encrypted
+     * PersonalMemoryStore, and all values stay masked by default.
+     */
+    private fun LinearLayout.manageMemories() {
+        val store = inc.`fun`.joyride.agent.memory.PersonalMemoryStore(
+            inc.`fun`.joyride.agent.memory.KeystoreMemoryBackend(
+                java.io.File(host.filesDir, "personal_memory.enc"),
+            ),
+        )
+        var entries = runCatching { store.listAllForManagement() }.getOrDefault(emptyList())
+        val revealed = HashSet<String>()
+        var query = ""
+
+        val searchBox = field("Search memories by key or category", "", false).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        put(searchBox, 12)
+
+        val listContainer = column()
+        val countLabel = label("", 13)
+        put(countLabel, 8)
+        put(listContainer, 8)
+
+        fun showEditor(existing: inc.`fun`.joyride.agent.memory.MemoryEntry? = null, onSaved: () -> Unit) {
+            val form = LinearLayout(host).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(host.dp(20), host.dp(12), host.dp(20), host.dp(4))
+            }
+            val keyInput = field("Key (e.g. education.university)", existing?.key.orEmpty(), false).apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                isEnabled = existing == null
+            }
+            val valInput = field("Value", existing?.value.orEmpty(), false).apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                setSingleLine(false)
+                maxLines = 4
+            }
+            form.addView(keyInput, LinearLayout.LayoutParams(-1, -2))
+            form.addView(valInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(10) })
+            val dialog = AlertDialog.Builder(host)
+                .setTitle(if (existing == null) "Add memory" else "Edit memory")
+                .setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null)
+                .create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val rawKey = keyInput.text.toString().trim()
+                    val rawVal = valInput.text.toString().trim()
+                    val normKey = inc.`fun`.joyride.agent.memory.MemoryKeys.normalize(rawKey)
+                    when {
+                        !inc.`fun`.joyride.agent.memory.MemoryKeys.isValid(normKey) -> {
+                            keyInput.error = "Use a dot-path key like education.university"
+                        }
+                        inc.`fun`.joyride.agent.memory.MemoryAuthorization.isForbiddenSecretKey(normKey) ||
+                            inc.`fun`.joyride.agent.memory.MemoryAuthorization.isForbiddenSecretValue(rawVal) -> {
+                            valInput.error = "Passwords, PINs, OTPs and card numbers cannot be saved"
+                        }
+                        rawVal.isEmpty() -> {
+                            valInput.error = "Enter a value"
+                        }
+                        else -> {
+                            val res = if (existing == null) store.save(normKey, rawVal) else store.update(existing.key, rawVal)
+                            if (res is inc.`fun`.joyride.agent.memory.MemoryWriteResult.Ok) {
+                                entries = runCatching { store.listAllForManagement() }.getOrDefault(emptyList())
+                                revealed.remove(res.key)
+                                dialog.dismiss()
+                                onSaved()
+                            } else {
+                                valInput.error = "Could not save memory"
+                            }
+                        }
+                    }
+                }
+            }
+            dialog.show()
+        }
+
+        fun renderList() {
+            listContainer.removeAllViews()
+            val q = query.trim().lowercase()
+            val filtered = if (q.isEmpty()) entries else entries.filter { e ->
+                e.key.lowercase().contains(q) ||
+                    inc.`fun`.joyride.agent.memory.MemoryPrivacy.categoryOf(e.key).lowercase().contains(q)
+            }
+            countLabel.text = if (entries.isEmpty()) "No saved memories yet"
+            else "${filtered.size} of ${entries.size} saved · values masked by default"
+            if (filtered.isEmpty()) return
+            val grouped = filtered.groupBy { inc.`fun`.joyride.agent.memory.MemoryPrivacy.categoryOf(it.key) }
+                .toSortedMap()
+            for ((category, items) in grouped) {
+                listContainer.put(label(category, 14, accent).apply {
+                    gravity = Gravity.START
+                    isAccessibilityHeading = true
+                }, 16)
+                for (item in items) {
+                    val card = LinearLayout(host).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = GradientDrawable().apply {
+                            cornerRadius = host.dp(16).toFloat()
+                            setColor(0xff1c1c1e.toInt())
+                        }
+                        setPadding(host.dp(16), host.dp(12), host.dp(16), host.dp(12))
+                    }
+                    card.addView(label(item.key, 14, ink).apply { gravity = Gravity.START })
+                    val shown = if (item.key in revealed) item.value
+                    else inc.`fun`.joyride.agent.memory.MemoryPrivacy.maskValue(item.value)
+                    card.addView(label(shown, 15, muted).apply { gravity = Gravity.START },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(4) })
+                    val row = LinearLayout(host).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                    }
+                    fun actionBtn(textLabel: String, onTap: () -> Unit) = TextView(host).apply {
+                        text = textLabel
+                        textSize = 13f
+                        setTextColor(accent)
+                        setPadding(host.dp(12), host.dp(8), host.dp(4), host.dp(4))
+                        setOnClickListener { onTap() }
+                    }
+                    row.addView(actionBtn(if (item.key in revealed) "Hide" else "Show") {
+                        if (!revealed.remove(item.key)) revealed.add(item.key)
+                        renderList()
+                    })
+                    row.addView(actionBtn("Edit") { showEditor(item) { renderList() } })
+                    row.addView(actionBtn("Delete") {
+                        AlertDialog.Builder(host)
+                            .setTitle("Delete memory?")
+                            .setMessage("Remove “${item.key}” from encrypted storage?")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Delete") { _, _ ->
+                                store.forget(item.key)
+                                revealed.remove(item.key)
+                                entries = runCatching { store.listAllForManagement() }.getOrDefault(emptyList())
+                                renderList()
+                            }.show()
+                    })
+                    card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(4) })
+                    listContainer.put(card, 8)
+                }
+            }
+        }
+
+        searchBox.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                query = s?.toString().orEmpty()
+                renderList()
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+
+        renderList()
+        put(host.pill("Add memory") { showEditor(null) { renderList() } }, 20)
+        put(host.pill("Clear all memories", false) {
+            AlertDialog.Builder(host)
+                .setTitle("Clear all memories?")
+                .setMessage("Permanently delete every saved personal memory from this device?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear all") { _, _ ->
+                    store.clearAllForManagement()
+                    revealed.clear()
+                    entries = emptyList()
+                    renderList()
+                }.show()
+        }, 10)
     }
 
     private fun LinearLayout.about() {

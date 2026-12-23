@@ -14,7 +14,7 @@ class LiveProtocolTest {
         assertEquals(1, modalities.length())
         assertEquals("AUDIO", modalities.getString(0))
         val tools = setup.getJSONArray("tools")
-        assertEquals(23, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
+        assertEquals(27, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
         assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
         assertTrue(setup.has("contextWindowCompression"))
@@ -133,7 +133,7 @@ class LiveProtocolTest {
 
     @Test fun toolCatalogDeclaresAllToolsWithRequiredParams() {
         assertEquals("gemini-3.1-flash-live-preview", ToolCatalog.MODEL_DEFAULT)
-        assertEquals(23, ToolCatalog.toolNames.size)
+        assertEquals(27, ToolCatalog.toolNames.size)
         val declarations = ToolCatalog.functionDeclarations()
         assertEquals(ToolCatalog.toolNames.size, declarations.length())
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
@@ -165,6 +165,10 @@ class LiveProtocolTest {
         assertEquals(listOf("app"), required("open_app"))
         assertEquals(listOf("ms"), required("wait"))
         assertEquals(listOf("steps"), required("set_plan"))
+        assertEquals(listOf("purpose"), required("search_memory"))
+        assertEquals(listOf("key", "value"), required("save_memory"))
+        assertEquals(listOf("key", "value"), required("update_memory"))
+        assertEquals(listOf("key"), required("forget_memory"))
         assertEquals(listOf("summary"), required("finish_task"))
         assertEquals(emptyList<String>(), required("annotate_element"))
         assertEquals(listOf("shape"), required("draw_shape"))
