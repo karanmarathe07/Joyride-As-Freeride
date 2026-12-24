@@ -362,8 +362,10 @@ class AgentForeground : Service() {
             env = sessionEnv
             observe()
             engineJob = scope.launch {
+                // Don't block on the first capture frame — the engine captures its own
+                // first frame at session ready. Waiting up to 6s here just delays audio.
                 var waited = 0
-                while (capture?.latest() == null && waited < 60) {
+                while (capture?.latest() == null && waited < 10) {
                     delay(100)
                     waited++
                 }
