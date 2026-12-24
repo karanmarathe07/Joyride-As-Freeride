@@ -52,8 +52,8 @@ object Providers {
 
     /** Live models with tight free-tier limits use the slim prompt and compact tool catalog. */
     fun isFreeTierModel(model: String): Boolean {
-        val name = model.trim().lowercase()
-        if (name.contains(":free") || name == "openrouter/free") return true
+        val name = model.trim().lowercase().removePrefix("models/")
+        if (name.contains("free")) return true
         if (name == "gemini-4-live" || name.contains("duplex")) return true
         return Regex("(^|[-_/])live-1($|[-_])").containsMatchIn(name)
     }
