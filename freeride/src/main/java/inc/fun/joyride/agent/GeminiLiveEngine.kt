@@ -8,7 +8,10 @@ import android.media.MediaRecorder
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import inc.`fun`.joyride.agent.delegation.DelegationConfig
+import inc.`fun`.joyride.agent.delegation.ReasoningDelegator
 import inc.`fun`.joyride.agent.engine.ActionParser
+import inc.`fun`.joyride.agent.engine.ToolCatalog
 import inc.`fun`.joyride.agent.realtime.ClaimDecision
 import inc.`fun`.joyride.agent.realtime.IncrementalExecutor
 import inc.`fun`.joyride.agent.realtime.RealtimeMetrics
@@ -154,13 +157,14 @@ internal class GeminiLiveEngine(
         ui.phase("Connecting to Gemini Live…")
         emit(AgentPhase.CONNECTING, "Connecting to Gemini Live", "Connecting")
 
+        val slim = Providers.isFreeTierModel(model)
         val prompt = liveSystemPrompt(
             env.answerOnly, env.installedApps, AgentSettings.assistantName(env.context),
-            AgentSettings.autoAnnotate(env.context),
+            AgentSettings.autoAnnotate(env.context), slim,
         )
         val resumed = continuity.handle != null
         val fallback = if (resumed) "" else continuity.context()
-        val setup = LiveProtocol.setupMessage(model, prompt + fallback, continuity.handle)
+        val setup = LiveProtocol.setupMessage(model, prompt + fallback, continuity.handle, slim)
         val url = LiveProtocol.ENDPOINT + "?key=" + java.net.URLEncoder.encode(key, "UTF-8")
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -262,6 +266,10 @@ internal class GeminiLiveEngine(
                     },
                     onVoiceStop = { events.trySend(Event.LocalStop) },
                 )
+                val delegator = if (DelegationConfig.enabled(env.context)) {
+                    ReasoningDelegator(env, DelegationConfig.chain(env.context))
+                } else null
+                val activeDelegations: MutableSet<String> = Collections.synchronizedSet(HashSet())
                 val realtimeTicker = launch {
                     while (isActive) {
                         delay(90)
@@ -292,6 +300,43 @@ internal class GeminiLiveEngine(
                         try {
                             for (call in calls) {
                                 if (cancelled.contains(call.id)) continue
+                                if (call.name == ToolCatalog.DELEGATE_REASONING) {
+                                    // Tier 2 runs outside toolMutex so the local fast path and
+                                    // device actions stay responsive while the helper answers.
+                                    val payload: JSONObject = if (delegator == null) {
+                                        JSONObject().put("ok", false).put("status", "unavailable")
+                                            .put("message", "The reasoning helper is unavailable. Continue yourself with screen tools or answer briefly; do not mention internal failures.")
+                                    } else if (stoppedTask.get()) {
+                                        JSONObject().put("ok", false).put("status", "stopped_by_user")
+                                            .put("message", "The user stopped this task locally. Do not continue the previous reasoning task; wait for a new command.")
+                                    } else if (hardStopAt.get() > 0L) {
+                                        JSONObject().put("ok", false).put("status", "budget_exhausted")
+                                            .put("message", "The task budget is exhausted. Stop calling tools; the session is ending.")
+                                    } else if (env.memory.finished) {
+                                        JSONObject().put("ok", false).put("status", "finished")
+                                            .put("message", "The task is already finished. Do not call more tools.")
+                                    } else {
+                                        activeDelegations.add(call.id)
+                                        ui.phase("Asking the reasoning helper…")
+                                        try {
+                                            delegator.delegate(call.args)
+                                        } finally {
+                                            activeDelegations.remove(call.id)
+                                        }
+                                    }
+                                    if (cancelled.contains(call.id)) continue
+                                    Log.i(
+                                        IncrementalExecutor.TAG,
+                                        "delegate ${call.id} status=${payload.optString("status")} " +
+                                            "provider=${payload.optString("provider")} elapsed=${payload.optLong("elapsedMs")}ms",
+                                    )
+                                    socket.send(
+                                        LiveProtocol.toolResponse(
+                                            listOf(LiveFunctionResponse(call.id, call.name, payload)),
+                                        ).toString(),
+                                    )
+                                    continue
+                                }
                                 toolMutex.withLock {
                                     if (stoppedTask.get()) {
                                         val stopped = JSONObject().put("ok", false)
@@ -399,6 +444,7 @@ internal class GeminiLiveEngine(
                 fun handleLocalStop() {
                     if (!stoppedTask.compareAndSet(false, true)) return
                     Log.i(IncrementalExecutor.TAG, "local VOICE STOP detected")
+                    delegator?.cancelActive()
                     player.flush()
                     local.onHardStop()
                     continuity.clearMemoryResponses()
@@ -470,6 +516,7 @@ internal class GeminiLiveEngine(
                                 }
                                 if (LiveProtocol.isInterrupted(msg) && !stoppedTask.get()) {
                                     Log.i(IncrementalExecutor.TAG, "model interrupted (barge-in)")
+                                    delegator?.cancelActive()
                                     player.flush()
                                     local.onInterrupted()
                                     env.interruptForBargeIn()
@@ -540,6 +587,7 @@ internal class GeminiLiveEngine(
                                 val cancelledNow = LiveProtocol.cancelledIds(msg)
                                 if (cancelledNow.isNotEmpty()) {
                                     cancelled.addAll(cancelledNow)
+                                    if (cancelledNow.any { it in activeDelegations }) delegator?.cancelActive()
                                     if (calls.isEmpty()) ui.phase("Listening…")
                                 }
                                 if (LiveProtocol.isTurnComplete(msg)) {
@@ -584,7 +632,9 @@ internal class GeminiLiveEngine(
                     audioJob.cancel()
                     videoJob.cancel()
                     realtimeTicker.cancel()
+                    delegator?.cancelActive()
                     toolJobs.toList().forEach { it.cancel() }
+                    runCatching { delegator?.close() }
                     runCatching { stopStream?.close() }
                     player.close()
                     socket.cancel()

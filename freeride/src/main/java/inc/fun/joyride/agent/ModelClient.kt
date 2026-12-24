@@ -1,6 +1,7 @@
 package inc.`fun`.joyride.agent
 
 import android.util.Base64
+import inc.`fun`.joyride.agent.delegation.FreeQuotaGovernor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -9,7 +10,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
 
-class ModelException(message: String, val status: Int = 0) : Exception(message)
+class ModelException(message: String, val status: Int = 0, val retryAfterMs: Long? = null) : Exception(message)
 
 /** Small HTTP client for Gemini, OpenRouter and Groq. Uses the OpenAI-compatible chat format. */
 object ModelClient {
@@ -23,11 +24,20 @@ object ModelClient {
         else -> error("Unknown provider")
     }
 
-    fun chat(provider: Provider, key: String, model: String, messages: JSONArray): String {
+    fun chat(
+        provider: Provider,
+        key: String,
+        model: String,
+        messages: JSONArray,
+        maxTokens: Int? = null,
+        timeoutMs: Int = READ_MS,
+    ): String {
         val body = JSONObject().put("model", model).put("messages", messages).put("stream", false)
+        if (maxTokens != null) body.put("max_tokens", maxTokens)
         val text = request(
             chatEndpoint(provider), authHeaders(key, provider.id),
             body.toString().toByteArray(Charsets.UTF_8), "application/json",
+            readTimeoutMs = timeoutMs,
         )
         val json = runCatching { JSONObject(text) }.getOrNull()
             ?: throw ModelException("Unexpected reply from the model.")
@@ -142,11 +152,18 @@ object ModelClient {
         return headers
     }
 
-    private fun request(url: String, headers: Map<String, String>, body: ByteArray, contentType: String): String {
+    private fun request(
+        url: String,
+        headers: Map<String, String>,
+        body: ByteArray,
+        contentType: String,
+        readTimeoutMs: Int = READ_MS,
+    ): String {
+        val timeout = readTimeoutMs.coerceAtLeast(1_000)
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = CONNECT_MS
-            readTimeout = READ_MS
+            connectTimeout = minOf(CONNECT_MS, timeout)
+            readTimeout = timeout
             doOutput = true
             setRequestProperty("Content-Type", contentType)
             for ((name, value) in headers) setRequestProperty(name, value)
@@ -157,7 +174,12 @@ object ModelClient {
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) throw ModelException(httpError(code, text), code)
+            if (code !in 200..299) {
+                val retryAfter = FreeQuotaGovernor.parseRetryAfter(
+                    connection.getHeaderField("Retry-After"), System.currentTimeMillis(),
+                )
+                throw ModelException(httpError(code, text), code, retryAfter)
+            }
             return text
         } catch (e: ModelException) {
             throw e

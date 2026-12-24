@@ -20,9 +20,12 @@ object RealtimeFlags {
     fun speculativePreparation(context: Context): Boolean =
         prefs(context).getBoolean("speculative_preparation", true)
 
+    fun twoTierDelegation(context: Context): Boolean =
+        prefs(context).getBoolean("two_tier_delegation", true)
+
     fun set(context: Context, key: String, value: Boolean) {
         val k = when (key) {
-            "incremental_speech", "local_fast_path", "speculative_preparation" -> key
+            "incremental_speech", "local_fast_path", "speculative_preparation", "two_tier_delegation" -> key
             else -> return
         }
         prefs(context).edit().putBoolean(k, value).apply()

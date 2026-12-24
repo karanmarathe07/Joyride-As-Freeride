@@ -23,7 +23,12 @@ object LiveProtocol {
     const val AUDIO_OUTPUT_RATE = 24_000
     const val VIDEO_MIME = "image/jpeg"
 
-    fun setupMessage(model: String, systemPrompt: String, resumeHandle: String? = null): JSONObject {
+    fun setupMessage(
+        model: String,
+        systemPrompt: String,
+        resumeHandle: String? = null,
+        slim: Boolean = false,
+    ): JSONObject {
         val normalizedModel = "models/" + model.trim().removePrefix("models/")
         val setup = JSONObject()
             .put("model", normalizedModel)
@@ -31,7 +36,7 @@ object LiveProtocol {
             .put("generationConfig", JSONObject()
                 .put("responseModalities", JSONArray().put("AUDIO"))
                 .put("mediaResolution", "MEDIA_RESOLUTION_MEDIUM"))
-            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", ToolCatalog.functionDeclarations())))
+            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", ToolCatalog.functionDeclarations(slim))))
             .put("sessionResumption", JSONObject().apply {
                 if (!resumeHandle.isNullOrBlank()) put("handle", resumeHandle)
             })

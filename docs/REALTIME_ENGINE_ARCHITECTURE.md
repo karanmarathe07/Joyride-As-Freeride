@@ -3,11 +3,14 @@
 ## Layers
 
 ```
-Model providers (Gemini Live WS | Gemini REST | OpenRouter | Groq REST)
-        │  speech/transcripts/tools            JSON actions + screenshot (REST only)
-        ▼                                       ▼
+Tier 0 local fast path (IncrementalExecutor + FreeQuotaGovernor)   Tier 1 Gemini Live WS (voice/tools)
+        │ safe clauses executed while speaking, toolMutex                    │ speech/transcripts/tools
+        ▼                                                                    ▼
 GeminiLiveEngine / AgentEngine  ──►  SessionEnv { runtime, executor, memory, ui, interruption }
-        │
+        │                                                                    
+        ├─ Tier 2 ReasoningDelegator ──► free REST chain: Gemini REST → Groq → OpenRouter (:free)
+        │    delegate_reasoning tool, text-only (redacted promptText + notes), outside toolMutex,
+        │    bounded ~5.5 s, cancellable on barge-in / stop / toolCallCancellation
         ├─ ScreenRuntime      continuous capture: accessibility snapshot (+optional OCR),
         │                     screenVersion/sequence, frame fingerprint, event ticks
         ├─ ActionExecutor     safety policy → confirmation → dispatch → verify → recover
@@ -62,18 +65,60 @@ retry is allowed (`memory.recoveryAttempts < budget.maxRecoveryAttempts`).
 
 Verified against the official Live API docs:
 
-- First message is `setup` with `tools.functionDeclarations` (13 tools), `responseModalities:
-  ["AUDIO"]` (Live models reject TEXT), input/output audio transcription enabled,
-  `contextWindowCompression.slidingWindow`.
+- First message is `setup` with `tools.functionDeclarations` (28 tools, including
+  `delegate_reasoning`), `responseModalities: ["AUDIO"]` (Live models reject TEXT),
+  input/output audio transcription enabled, `contextWindowCompression.slidingWindow`.
 - Server `toolCall.functionCalls[{id,name,args}]` → local execution (serialized under a mutex) →
   `toolResponse.functionResponses[{id,name,response}]` with the **same id**. Calls listed in
   `toolCallCancellation.ids` receive no response. Spoken text/transcripts are **never** executed.
+  `delegate_reasoning` is the exception to the mutex: it runs outside `toolMutex` so the local
+  fast path and other tool calls stay responsive while the Tier-2 helper answers.
+- Free-tier Live models (`gemini-4-live`, `gemini-live-1`, `gemini-live-duplex-1`, or any name
+  containing `:free`) automatically use a slim system prompt (`liveSystemPrompt(..., slim=true)`)
+  and a compact tool catalog (`ToolCatalog.functionDeclarations(slim=true)`): the same names,
+  types, `required` lists, enums and bounds, but top-level descriptions reduced to one sentence
+  and nested property descriptions dropped to conserve TPM.
 - Audio: mic PCM 16 kHz up, model PCM 24 kHz down (`LiveAudioPlayer`, barge-in flush on
   `interrupted`). Video: adaptive JPEG — ≥280 ms between frames on changing screens, 1 s refresh
   when static, 120 ms kick after each tool response.
 - Session lifecycle: 180 s cap, finish detection (turn-complete + playback idle / 1.8 s idle /
   8 s hard bound), 2.5 s hard stop after a budget status (remaining calls answered with
   `budget_exhausted`), setup timeout 20 s, close-code mapping (1007 setup/policy, 1008 idle).
+
+## Tier 2 — async delegated free reasoner (`agent/delegation`)
+
+Goal: keep the voice loop on the free Gemini Live tier while offloading hard reasoning,
+planning, arithmetic, checking and summarising to a text-only free REST model; never block the
+local fast path and never let the helper touch the phone.
+
+- **Planner (`DelegationPlanner`)**: builds the fallback chain `Gemini REST → Groq → OpenRouter`
+  from saved keys only; a preferred provider (settings: auto/gemini/groq/openrouter) moves first
+  while the rest remain fallbacks. Live-only Gemini model names are replaced with the REST
+  default (`gemini-3.8-flash`); OpenRouter auto-router and non-`:free` models are replaced with a
+  pinned `:free` default; a blank Gemini REST key falls back to the shared Gemini Live key.
+- **Quota governor (`FreeQuotaGovernor`)**: pure Kotlin with injectable clock. Sliding 60 s
+  windows for RPM and TPM (Groq 10 RPM / 100 RPD / 8K TPM), fixed UTC-day buckets for RPD,
+  per-provider cooldown after a 429 `Retry-After` (parsed by `ModelClient`) or auth/misconfig/
+  server error. Process-wide via `DelegationRuntime.governor`.
+- **Prompt (`DelegationPrompt`)**: slim system prompt + capped user prompt (`task` ≤ 1200 chars,
+  `context`/notes ≤ 900, redacted screen text ≤ 4200, objective ≤ 300) and `max_tokens` 600, so a
+  request stays around 2.5K tokens including output — inside Groq's 8K TPM window.
+- **Delegator (`ReasoningDelegator`)**: runs each attempt on `Dispatchers.IO` with a per-attempt
+  cap (3.5 s) and total deadline (5.5 s); skips/penalises providers on quota, 429, auth,
+  misconfig, timeout or empty reply and falls through the chain. Returns advice text only in a
+  JSON tool payload (`ok, status, answer, mode, provider, model, elapsedMs, note`). Total failure
+  returns `ok=false` with `timeout` / `quota_exhausted` / `unavailable`, and the Live model
+  continues itself. Barge-in, local voice stop or `toolCallCancellation` for the active
+  delegation cancels the HTTP call and returns `cancelled_by_user`; cancellation always wins over
+  a late reply.
+- **Privacy**: no images are sent to Tier 2. Screen context is `ScreenSnapshot.promptText` after
+  `PrivacyMasker.redactLocalValues` and honouring `PrivacyMasker.plan` (withheld frames yield no
+  screen text). Memory context is `TaskMemory.contextSummary` (already secret-free). Free-tier
+  content-use is disclosed on the Model and Privacy settings pages.
+- **Settings**: `AgentSettings.delegationEnabled` (default on) + `delegationProvider` (default
+  auto), also gated by the `RealtimeFlags.two_tier_delegation` debug flag.
+- **Metrics**: `RealtimeMetrics` tracks delegation calls/ok/cancelled and p50/p95 latency, shown
+  in `summaryLine()` and the overlay line (`helper ok/calls`).
 
 ## Safety (`SafetyPolicy`)
 

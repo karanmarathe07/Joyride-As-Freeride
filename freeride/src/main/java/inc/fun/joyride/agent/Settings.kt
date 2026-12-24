@@ -21,7 +21,7 @@ object Providers {
     )
     val GEMINI_LIVE = Provider(
         GEMINI_LIVE_ID, "Google Gemini Live (streaming)", "gemini-3.1-flash-live-preview",
-        listOf("gemini-3.1-flash-live-preview"),
+        listOf("gemini-3.1-flash-live-preview", "gemini-4-live", "gemini-live-1", "gemini-live-duplex-1"),
         "https://aistudio.google.com/apikey", "Paste your Gemini API key",
     )
     val OPENROUTER = Provider(
@@ -48,6 +48,14 @@ object Providers {
         val p = AgentSettings.provider(context)
         if (p.id == GEMINI_LIVE_ID) return true
         return p.id == "gemini" && isLiveModel(AgentSettings.model(context, p.id))
+    }
+
+    /** Live models with tight free-tier limits use the slim prompt and compact tool catalog. */
+    fun isFreeTierModel(model: String): Boolean {
+        val name = model.trim().lowercase()
+        if (name.contains(":free") || name == "openrouter/free") return true
+        if (name == "gemini-4-live" || name.contains("duplex")) return true
+        return Regex("(^|[-_/])live-1($|[-_])").containsMatchIn(name)
     }
 }
 
@@ -171,6 +179,20 @@ object AgentSettings {
         val active = tempNoMemory(context)
         if (active) setTempNoMemory(context, false)
         return active
+    }
+
+    /** Optional Tier-2 free reasoning helper (text-only REST fallback for planning/answers). */
+    fun delegationEnabled(context: Context): Boolean = prefs(context).getBoolean("delegation_enabled", true)
+    fun setDelegationEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("delegation_enabled", value).apply()
+
+    val delegationProviders = listOf("auto", "gemini", "groq", "openrouter")
+
+    fun delegationProvider(context: Context): String =
+        prefs(context).getString("delegation_provider", "auto")?.takeIf { it in delegationProviders } ?: "auto"
+
+    fun setDelegationProvider(context: Context, value: String) {
+        if (value in delegationProviders) prefs(context).edit().putString("delegation_provider", value).apply()
     }
 
     fun problem(context: Context): String? {

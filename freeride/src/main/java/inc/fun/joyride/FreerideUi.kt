@@ -513,6 +513,32 @@ internal class FreerideUi(
         choice("Annotation duration", AgentSettings.annotationDurationSeconds(host), AgentSettings.annotationDurations, "s") {
             AgentSettings.setAnnotationDurationSeconds(host, it)
         }
+        put(label("Free reasoning helper", 18, ink), 28)
+        val delegateSwitch = Switch(host).apply {
+            text = "Delegate hard reasoning to a free helper"
+            textSize = 16f
+            minimumHeight = host.dp(52)
+            switchPadding = host.dp(12)
+            setTextColor(ink)
+            isChecked = AgentSettings.delegationEnabled(host)
+            setOnCheckedChangeListener { _, on -> AgentSettings.setDelegationEnabled(host, on) }
+        }
+        put(delegateSwitch)
+        put(label("Planning, maths, checking and reasoning questions can be sent as redacted text to a free second provider (Gemini REST, Groq or OpenRouter) while your Live model keeps handling the phone. No images are sent; interrupting cancels the request.", 14))
+        var delegateProvider = AgentSettings.delegationProvider(host)
+        val delegateProviderButton = host.pill("Helper provider: ${delegationProviderLabel(delegateProvider)}", false) {}
+        delegateProviderButton.setOnClickListener {
+            val choices = AgentSettings.delegationProviders
+            AlertDialog.Builder(host).setTitle("Reasoning helper provider")
+                .setSingleChoiceItems(choices.map { delegationProviderLabel(it) }.toTypedArray(), choices.indexOf(delegateProvider)) { dialog, i ->
+                    delegateProvider = choices[i]
+                    AgentSettings.setDelegationProvider(host, delegateProvider)
+                    delegateProviderButton.text = "Helper provider: ${delegationProviderLabel(delegateProvider)}"
+                    dialog.dismiss()
+                }.show()
+        }
+        put(delegateProviderButton)
+        put(label("Free-tier notice: Google may use free-tier Gemini requests to improve its products; paid-tier keys are not used for training. Groq and OpenRouter apply their own free-tier terms. Never send passwords, PINs, OTPs or card secrets.", 14))
         put(label("During sessions, screen content and voice go to your provider. Gemini Live streams both continuously.", 14))
         space()
         put(host.pill(if (setup) "Continue" else "Save settings") {
@@ -707,6 +733,13 @@ internal class FreerideUi(
         }
     }
 
+    private fun delegationProviderLabel(id: String): String = when (id) {
+        "gemini" -> "Google Gemini"
+        "groq" -> "Groq"
+        "openrouter" -> "OpenRouter"
+        else -> "Auto (best available)"
+    }
+
     private fun answerSwitch() = Switch(host).apply {
         text = "Answer questions only"
         textSize = 16f
@@ -723,6 +756,8 @@ internal class FreerideUi(
         put(label("When enabled, ${AgentSettings.assistantName(host)} can answer questions without controlling your phone. Screen sharing still applies."))
         put(label("Screen & voice", 18, ink), 32)
         put(label("Your chosen provider receives screen content and spoken requests. Gemini Live streams microphone audio, screen frames and tool results to Google. Close sensitive apps before you start."))
+        put(label("Free-tier notice: Google may use free-tier Gemini requests to improve its products; paid-tier keys are not used for training. Groq and OpenRouter have their own free-tier terms. The optional reasoning helper receives only redacted screen text, task notes and your request, never screenshots or typed secrets."))
+        put(label("The reasoning helper is on by default and sends only text when the Live model asks for planning or reasoning help. You can turn it off under Model settings; interrupting or saying stop cancels the request."))
         put(label("Your controls", 18, ink), 32)
         put(label("Idle wake-word detection runs on this device. Stop from the notification or home screen at any time, or use the floating Stop button while listening."))
         space()

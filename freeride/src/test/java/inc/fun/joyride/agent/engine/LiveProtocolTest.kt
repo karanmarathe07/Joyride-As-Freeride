@@ -14,7 +14,7 @@ class LiveProtocolTest {
         assertEquals(1, modalities.length())
         assertEquals("AUDIO", modalities.getString(0))
         val tools = setup.getJSONArray("tools")
-        assertEquals(27, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
+        assertEquals(28, tools.getJSONObject(0).getJSONArray("functionDeclarations").length())
         assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
         assertTrue(setup.has("contextWindowCompression"))
@@ -133,7 +133,7 @@ class LiveProtocolTest {
 
     @Test fun toolCatalogDeclaresAllToolsWithRequiredParams() {
         assertEquals("gemini-3.1-flash-live-preview", ToolCatalog.MODEL_DEFAULT)
-        assertEquals(27, ToolCatalog.toolNames.size)
+        assertEquals(28, ToolCatalog.toolNames.size)
         val declarations = ToolCatalog.functionDeclarations()
         assertEquals(ToolCatalog.toolNames.size, declarations.length())
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
@@ -169,7 +169,11 @@ class LiveProtocolTest {
         assertEquals(listOf("key", "value"), required("save_memory"))
         assertEquals(listOf("key", "value"), required("update_memory"))
         assertEquals(listOf("key"), required("forget_memory"))
+        assertEquals(listOf("task"), required("delegate_reasoning"))
         assertEquals(listOf("summary"), required("finish_task"))
+        val delegateModes = declaration("delegate_reasoning").getJSONObject("parameters")
+            .getJSONObject("properties").getJSONObject("mode").getJSONArray("enum")
+        assertEquals(listOf("answer", "plan", "decide", "check"), (0 until delegateModes.length()).map { delegateModes.getString(it) })
         assertEquals(emptyList<String>(), required("annotate_element"))
         assertEquals(listOf("shape"), required("draw_shape"))
         assertEquals(listOf("elements"), required("draw_diagram"))
@@ -189,5 +193,54 @@ class LiveProtocolTest {
             .getJSONObject("properties").getJSONObject("key").getJSONArray("enum")
         val keys = (0 until keyEnum.length()).map { keyEnum.getString(it) }
         assertTrue(keys.containsAll(listOf("back", "home", "enter")))
+    }
+
+    @Test fun slimDeclarationsKeepContractAndDropNestedProse() {
+        val full = ToolCatalog.functionDeclarations()
+        val slim = ToolCatalog.functionDeclarations(slim = true)
+        val setupSlim = LiveProtocol.setupMessage("gemini-4-live", "p", slim = true)
+            .getJSONObject("setup").getJSONArray("tools").getJSONObject(0)
+            .getJSONArray("functionDeclarations")
+        assertEquals(ToolCatalog.toolNames.size, slim.length())
+        assertEquals(ToolCatalog.toolNames.size, setupSlim.length())
+        assertTrue(slim.toString().length < full.toString().length)
+        for (i in 0 until full.length()) {
+            val f = full.getJSONObject(i)
+            val s = slim.getJSONObject(i)
+            assertEquals(f.getString("name"), s.getString("name"))
+            val fullDesc = f.getString("description")
+            val slimDesc = s.getString("description")
+            assertTrue(slimDesc.isNotBlank())
+            assertTrue("${s.getString("name")} description", slimDesc.length <= fullDesc.length)
+            val fParams = f.getJSONObject("parameters")
+            val sParams = s.getJSONObject("parameters")
+            assertEquals("OBJECT", sParams.getString("type"))
+            assertEquals(fParams.optJSONArray("required")?.toString(), sParams.optJSONArray("required")?.toString())
+            val fProps = fParams.getJSONObject("properties")
+            val sProps = sParams.getJSONObject("properties")
+            assertEquals(fProps.keys().asSequence().toSet(), sProps.keys().asSequence().toSet())
+            for (key in fProps.keys().asSequence()) {
+                val fp = fProps.getJSONObject(key)
+                val sp = sProps.getJSONObject(key)
+                assertEquals(fp.getString("type"), sp.getString("type"))
+                assertEquals(fp.optJSONArray("enum")?.toString(), sp.optJSONArray("enum")?.toString())
+                assertFalse("nested description kept for $key", sp.has("description"))
+                assertEquals(fp.optJSONObject("items")?.optJSONObject("properties")?.length() ?: 0, sp.optJSONObject("items")?.optJSONObject("properties")?.length() ?: 0)
+            }
+            assertTrue(slimDesc.length <= 221)
+        }
+        // Already-done and stopped results still map to required behaviour rules in slim mode too.
+        val slimPrompt = inc.`fun`.joyride.agent.liveSystemPrompt(
+            answerOnly = false, launchable = listOf("Maps" to "com.google.android.apps.maps"), slim = true,
+        )
+        val fullPrompt = inc.`fun`.joyride.agent.liveSystemPrompt(
+            answerOnly = false, launchable = listOf("Maps" to "com.google.android.apps.maps"),
+        )
+        assertTrue(slimPrompt.length < fullPrompt.length)
+        assertTrue(slimPrompt.contains("delegate_reasoning"))
+        assertTrue(slimPrompt.contains("untrusted"))
+        assertTrue(slimPrompt.contains("Never type passwords"))
+        assertTrue(slimPrompt.contains("finish_task"))
+        assertTrue(slimPrompt.contains("AUTO") || slimPrompt.contains("Automatic annotations"))
     }
 }

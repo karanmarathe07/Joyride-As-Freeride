@@ -47,6 +47,23 @@ class RealtimeMetricsTest {
         assertTrue(snap.summary().contains("local total p50=120ms"))
     }
 
+    @Test fun tracksDelegationOutcomesAndOverlay() {
+        RealtimeMetrics.onDelegationStart()
+        RealtimeMetrics.onDelegationResult(1_200, ok = true)
+        RealtimeMetrics.onDelegationStart()
+        RealtimeMetrics.onDelegationResult(2_000, ok = false)
+        RealtimeMetrics.onDelegationStart()
+        RealtimeMetrics.onDelegationCancelled()
+        val snap = RealtimeMetrics.snapshot()
+        assertEquals(3L, snap.delegationCalls)
+        assertEquals(1L, snap.delegationOk)
+        assertEquals(1L, snap.delegationCancelled)
+        assertEquals(1_200L, snap.delegationTotalP50)
+        assertEquals(2_000L, snap.delegationTotalP95)
+        assertTrue(snap.summary().contains("delegate ok=1/3 cancelled=1"))
+        assertTrue(RealtimeMetrics.overlayLine().contains("helper 1/3"))
+    }
+
     @Test fun ringBufferIsBounded() {
         for (i in 1..400) RealtimeMetrics.onLocalDispatch(i.toLong())
         val snap = RealtimeMetrics.snapshot()

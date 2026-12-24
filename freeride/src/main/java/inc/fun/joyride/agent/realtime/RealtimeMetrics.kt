@@ -45,18 +45,26 @@ object RealtimeMetrics {
         val cloudDispatchP95: Long = 0,
         val cloudTotalP50: Long = 0,
         val cloudTotalP95: Long = 0,
+        val delegationCalls: Long = 0,
+        val delegationOk: Long = 0,
+        val delegationCancelled: Long = 0,
+        val delegationTotalP50: Long = 0,
+        val delegationTotalP95: Long = 0,
     ) {
         fun summary(): String = String.format(
             Locale.US,
             "local=%d/%d verified, cloud=%d, dupBlocked=%d, cancelledBlocked=%d, stops=%d | " +
                 "partial→stable p50=%dms p95=%dms | local commit→dispatch p50=%dms p95=%dms | " +
-                "local total p50=%dms p95=%dms | cloud dispatch p50=%dms p95=%dms | cloud total p50=%dms p95=%dms",
+                "local total p50=%dms p95=%dms | cloud dispatch p50=%dms p95=%dms | cloud total p50=%dms p95=%dms | " +
+                "delegate ok=%d/%d cancelled=%d p50=%dms p95=%dms",
             localExecuted, localCommits, cloudExecuted, duplicatesBlocked, supersededBlocked, stops,
             partialToStableP50, partialToStableP95,
             localDispatchP50, localDispatchP95,
             localTotalP50, localTotalP95,
             cloudDispatchP50, cloudDispatchP95,
             cloudTotalP50, cloudTotalP95,
+            delegationOk, delegationCalls, delegationCancelled,
+            delegationTotalP50, delegationTotalP95,
         )
     }
 
@@ -66,6 +74,7 @@ object RealtimeMetrics {
     private val localTotal = Ring()
     private val cloudDispatch = Ring()
     private val cloudTotal = Ring()
+    private val delegationTotal = Ring()
 
     private var localCommits = 0L
     private var localExecuted = 0L
@@ -76,11 +85,16 @@ object RealtimeMetrics {
     private var duplicatesBlocked = 0L
     private var supersededBlocked = 0L
     private var stops = 0L
+    private var delegationCalls = 0L
+    private var delegationOk = 0L
+    private var delegationCancelled = 0L
 
     fun reset() = synchronized(lock) {
         partialToStable.clear(); localDispatch.clear(); localTotal.clear(); cloudDispatch.clear(); cloudTotal.clear()
+        delegationTotal.clear()
         localCommits = 0; localExecuted = 0; localVerified = 0; localSkipped = 0
         cloudToolCalls = 0; cloudExecuted = 0; duplicatesBlocked = 0; supersededBlocked = 0; stops = 0
+        delegationCalls = 0; delegationOk = 0; delegationCancelled = 0
     }
 
     fun onLocalCommit(commit: CommitEvent) = synchronized(lock) {
@@ -121,6 +135,15 @@ object RealtimeMetrics {
 
     fun onStop() = synchronized(lock) { stops++ }
 
+    fun onDelegationStart() = synchronized(lock) { delegationCalls++ }
+
+    fun onDelegationResult(totalMs: Long, ok: Boolean) = synchronized(lock) {
+        if (ok) delegationOk++
+        delegationTotal.add(totalMs)
+    }
+
+    fun onDelegationCancelled() = synchronized(lock) { delegationCancelled++ }
+
     fun snapshot(): Snapshot = synchronized(lock) {
         Snapshot(
             localCommits = localCommits,
@@ -142,6 +165,11 @@ object RealtimeMetrics {
             cloudDispatchP95 = cloudDispatch.percentile(0.95),
             cloudTotalP50 = cloudTotal.percentile(0.50),
             cloudTotalP95 = cloudTotal.percentile(0.95),
+            delegationCalls = delegationCalls,
+            delegationOk = delegationOk,
+            delegationCancelled = delegationCancelled,
+            delegationTotalP50 = delegationTotal.percentile(0.50),
+            delegationTotalP95 = delegationTotal.percentile(0.95),
         )
     }
 
@@ -150,10 +178,13 @@ object RealtimeMetrics {
     /** Compact one-line diagnostics for the progress overlay; empty when nothing has happened yet. */
     fun overlayLine(): String {
         val s = snapshot()
-        if (s.localCommits == 0L && s.cloudToolCalls == 0L && s.duplicatesBlocked == 0L && s.supersededBlocked == 0L) return ""
-        val parts = ArrayList<String>(5)
+        if (s.localCommits == 0L && s.cloudToolCalls == 0L && s.duplicatesBlocked == 0L &&
+            s.supersededBlocked == 0L && s.delegationCalls == 0L
+        ) return ""
+        val parts = ArrayList<String>(6)
         if (s.localCommits > 0) parts += "local ${s.localVerified}/${s.localCommits}"
         if (s.cloudToolCalls > 0) parts += "cloud ${s.cloudExecuted}"
+        if (s.delegationCalls > 0) parts += "helper ${s.delegationOk}/${s.delegationCalls}"
         if (s.duplicatesBlocked > 0) parts += "dup ${s.duplicatesBlocked}"
         if (s.supersededBlocked > 0) parts += "cancelled ${s.supersededBlocked}"
         if (s.localDispatchP50 > 0) parts += "dispatch p50 ${s.localDispatchP50}ms"

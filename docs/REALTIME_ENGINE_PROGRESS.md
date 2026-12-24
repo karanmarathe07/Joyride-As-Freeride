@@ -42,6 +42,36 @@ existing REST providers (Gemini, OpenRouter, Groq).
   report failure below API 33 instead of crashing. Keyboard-only editors (no accessibility node)
   remain API 33+ only — documented limitation.
 
+## Free-tier two-tier architecture (2026-12-24)
+
+Implemented the free-tier two-tier realtime path on top of the existing Live engine:
+
+- **Tier 2 `delegate_reasoning`**: new Live tool (28 tools total) backed by `ReasoningDelegator`
+  in `agent/delegation` — free REST fallback chain Gemini REST → Groq → OpenRouter `:free`,
+  text-only (redacted screen text + notes, no images), bounded 5.5 s total / 3.5 s per attempt,
+  runs outside `toolMutex`, cancels on barge-in / local stop / `toolCallCancellation`, returns
+  advice text only (the Live model still owns every phone action). Skips Live model names and
+  `openrouter/free`, falls back to `key_gemini_live` for Gemini REST, and falls through on
+  quota/429/timeout/empty replies.
+- **Quota governor**: pure-Kotlin `FreeQuotaGovernor` (injectable clock; sliding RPM/TPM,
+  UTC-day RPD, Retry-After cooldown) + `ModelClient` `Retry-After` parsing, `maxTokens` and
+  per-request `timeoutMs`.
+- **Slim prompt/catalog**: `liveSystemPrompt(..., slim=true)` and
+  `ToolCatalog.functionDeclarations(slim=true)` are used automatically for free-tier Live models
+  (`gemini-4-live`, `gemini-live-1`, `gemini-live-duplex-1`, names containing `:free`); shapes,
+  required lists, enums and bounds are preserved.
+- **Settings/UI**: Model page toggle "Delegate hard reasoning to a free helper" (on by default)
+  and helper provider choice (Auto/Gemini/Groq/OpenRouter); free-tier content-use disclosure on
+  the Model and Privacy pages; `RealtimeFlags.two_tier_delegation`.
+- **Metrics**: `RealtimeMetrics` delegation calls/ok/cancelled + p50/p95, overlay `helper` line.
+- **Tests**: new `FreeQuotaGovernorTest`, `DelegationPlannerTest`, `DelegationPromptTest`, plus
+  updated `LiveProtocolTest` (28 tools, slim catalog/prompt) and `RealtimeMetricsTest`.
+  `:freeride:testDebugUnitTest` — **337 tests, 0 failures**; `:freeride:assembleDebug` and
+  `:freeride:compileDebugAndroidTestKotlin` succeed.
+- **Not yet verified on device**: live delegation round-trip, real provider quotas/latency, UI
+  disclosure layout, cancellation during a real barge-in. Safe-revert harness (Tier 0) is still
+  only planned in `freeride-safe-revert-plan.md`.
+
 ## Verification performed in this environment
 
 - `:freeride:testDebugUnitTest` — **89 tests, 0 failures** (new test suite, see BENCHMARKS).

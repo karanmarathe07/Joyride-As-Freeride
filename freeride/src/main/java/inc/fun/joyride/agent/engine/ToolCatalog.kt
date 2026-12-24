@@ -6,6 +6,7 @@ import org.json.JSONObject
 /** Native function declarations shared by the Gemini Live setup message and protocol tests. */
 object ToolCatalog {
     const val MODEL_DEFAULT = "gemini-3.1-flash-live-preview"
+    const val DELEGATE_REASONING = "delegate_reasoning"
 
     val memoryToolNames: Set<String> = setOf(
         "search_memory", "save_memory", "update_memory", "forget_memory",
@@ -16,10 +17,30 @@ object ToolCatalog {
         "scroll", "swipe", "open_app", "wait", "show_guidance", "annotate_element", "draw_shape",
         "draw_diagram", "style_drawing", "transform_drawing", "remove_drawing", "clear_drawings",
         "keep_drawing", "set_plan", "search_memory", "save_memory", "update_memory", "forget_memory",
-        "finish_task",
+        DELEGATE_REASONING, "finish_task",
     )
 
-    fun functionDeclarations(): JSONArray {
+    /**
+     * @param slim compact mode for free-tier models with tight TPM limits: top-level descriptions
+     * are reduced to their first sentence and nested property descriptions are dropped, while
+     * names, types, required lists, enums and numeric bounds stay intact.
+     */
+    fun functionDeclarations(slim: Boolean = false): JSONArray {
+        val full = fullDeclarations()
+        if (!slim) return full
+        val out = JSONArray()
+        for (i in 0 until full.length()) {
+            val d = full.getJSONObject(i)
+            val compact = JSONObject()
+                .put("name", d.getString("name"))
+                .put("description", firstSentence(d.optString("description")))
+            compact.put("parameters", compactSchema(d.getJSONObject("parameters")))
+            out.put(compact)
+        }
+        return out
+    }
+
+    private fun fullDeclarations(): JSONArray {
         val arr = JSONArray()
         arr.put(readScreen())
         arr.put(inspectForm())
@@ -47,8 +68,65 @@ object ToolCatalog {
         arr.put(saveMemory())
         arr.put(updateMemory())
         arr.put(forgetMemory())
+        arr.put(delegateReasoning())
         arr.put(finishTask())
         return arr
+    }
+
+    private fun firstSentence(text: String, maxChars: Int = 220): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val sentences = Regex("(?<=[.!?])\\s+").split(trimmed)
+        var out = sentences.firstOrNull().orEmpty()
+        // Very short openers such as "Read-only." only make sense with the next sentence.
+        if (out.length < 24 && sentences.size > 1) out = out + " " + sentences[1]
+        out = out.trim()
+        if (out.length <= maxChars) return out
+        val cut = out.take(maxChars).substringBeforeLast(' ', out.take(maxChars)).trimEnd()
+        return "$cut…"
+    }
+
+    /** Keeps schema structure and constraints but drops every description below the tool root. */
+    private fun compactSchema(schema: JSONObject): JSONObject {
+        val out = JSONObject()
+        out.put("type", schema.optString("type", "OBJECT"))
+        schema.optJSONArray("required")?.let { out.put("required", it) }
+        val props = schema.optJSONObject("properties")
+        if (props != null) {
+            val compactProps = JSONObject()
+            val keys = props.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val prop = props.optJSONObject(key) ?: continue
+                compactProps.put(key, compactProperty(prop))
+            }
+            out.put("properties", compactProps)
+        }
+        return out
+    }
+
+    private fun compactProperty(schema: JSONObject): JSONObject {
+        val out = JSONObject()
+        out.put("type", schema.optString("type", "STRING"))
+        schema.optJSONArray("enum")?.let { out.put("enum", it) }
+        for (bound in listOf("minimum", "maximum")) {
+            if (schema.has(bound)) out.put(bound, schema.get(bound))
+        }
+        val items = schema.optJSONObject("items")
+        if (items != null) out.put("items", compactProperty(items))
+        val props = schema.optJSONObject("properties")
+        if (props != null) {
+            val compactProps = JSONObject()
+            val keys = props.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val prop = props.optJSONObject(key) ?: continue
+                compactProps.put(key, compactProperty(prop))
+            }
+            out.put("properties", compactProps)
+        }
+        schema.optJSONArray("required")?.let { out.put("required", it) }
+        return out
     }
 
     private fun obj(vararg pairs: Pair<String, Any?>): JSONObject {
@@ -373,6 +451,20 @@ object ToolCatalog {
     private fun forgetMemory(): JSONObject {
         val props = obj("key" to str("Dot-path key to delete."))
         return fn("forget_memory", "Delete a stored memory fact when the user asks.", schema(props, listOf("key")))
+    }
+
+    private fun delegateReasoning(): JSONObject {
+        val props = obj(
+            "task" to str("Self-contained question or sub-task for the text-only helper, with all details it needs because it cannot see the screen or conversation."),
+            "mode" to str("answer (default) for questions and explanations; plan for ordered steps; decide for choosing between options; check for finding mistakes or missing details.", listOf("answer", "plan", "decide", "check")),
+            "include_screen" to bool("Include a redacted text summary of the current screen (never an image). Default true."),
+            "context" to str("Optional extra details or constraints the helper needs (max 900 chars). Never include passwords, PINs, OTPs or card secrets."),
+        )
+        return fn(
+            DELEGATE_REASONING,
+            "Ask a free text-only reasoning helper for advice or a plan when a task needs hard reasoning, planning, arithmetic, careful checking or summarising details already on screen. It sees only a redacted text summary (no image), cannot touch the phone and returns advice text only. You still speak the answer and call all phone tools yourself. Do not use it for simple commands, UI actions or facts already visible. If it returns ok=false (timeout, quota_exhausted, unavailable or cancelled_by_user), continue yourself or answer briefly without mentioning internal limits.",
+            schema(props, listOf("task")),
+        )
     }
 
     private fun finishTask(): JSONObject {
