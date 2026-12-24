@@ -1,14 +1,9 @@
 package inc.`fun`.joyride.agent.memory
 
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import org.json.JSONObject
 import java.io.File
-import java.security.KeyStore
 import java.util.Locale
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 data class MemoryEntry(
@@ -132,7 +127,6 @@ class KeystoreMemoryBackend(
 ) : MemoryBackend {
     companion object {
         const val DEFAULT_KEY_ALIAS = "freeride_personal_memory_v1"
-        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12
         private const val TAG_BITS = 128
@@ -148,7 +142,7 @@ class KeystoreMemoryBackend(
         val iv = raw.copyOfRange(1, 1 + IV_BYTES)
         val ciphertext = raw.copyOfRange(1 + IV_BYTES, raw.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_BITS, iv))
+        cipher.init(Cipher.DECRYPT_MODE, androidKeystoreKey(keyAlias), GCMParameterSpec(TAG_BITS, iv))
         val plaintext = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
         val root = JSONObject(plaintext)
         val out = LinkedHashMap<String, MemoryEntry>()
@@ -175,7 +169,7 @@ class KeystoreMemoryBackend(
             root.put(k, JSONObject().put("v", entry.value).put("t", entry.updatedAtMs))
         }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, androidKeystoreKey(keyAlias))
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(root.toString().toByteArray(Charsets.UTF_8))
         val tmp = File(file.parentFile, file.name + ".tmp")
@@ -195,23 +189,6 @@ class KeystoreMemoryBackend(
     override fun clearAll() {
         if (file.exists()) file.delete()
     }
-
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = ks.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) return existing
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            keyAlias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        gen.init(spec)
-        return gen.generateKey()
-    }
 }
 
 sealed class MemoryWriteResult {
@@ -219,6 +196,14 @@ sealed class MemoryWriteResult {
     data class NotFound(val key: String) : MemoryWriteResult()
     data class Invalid(val status: String, val message: String) : MemoryWriteResult()
 }
+
+data class MemoryRestoreOutcome(
+    val added: Int,
+    val updated: Int,
+    val unchanged: Int,
+    val skipped: Int,
+    val total: Int,
+)
 
 /**
  * Lazy, exact-field personal memory store.
@@ -350,6 +335,20 @@ class PersonalMemoryStore(
     /** Explicit user-initiated wipe from the "Manage memories" settings screen ONLY. */
     fun clearAllForManagement() = synchronized(lock) {
         backend.clearAll()
+    }
+
+    /**
+     * Explicit user-initiated restore from an encrypted backup file (Personal memory screen ONLY).
+     * Never deletes local entries: newer local copies win, and invalid or forbidden entries are
+     * skipped. Writes through the backend so an armed auto-backup is refreshed automatically.
+     */
+    fun restoreForManagement(incoming: Map<String, MemoryEntry>): MemoryRestoreOutcome = synchronized(lock) {
+        val existing = if (backend.hasData()) backend.readAll() else emptyMap()
+        val merged = MemoryBackup.merge(existing, incoming)
+        if (merged.added > 0 || merged.updated > 0 || (existing.isEmpty() && merged.entries.isNotEmpty())) {
+            backend.writeAll(merged.entries)
+        }
+        MemoryRestoreOutcome(merged.added, merged.updated, merged.unchanged, merged.skipped, merged.entries.size)
     }
 
     private val STOP_WORDS = setOf(

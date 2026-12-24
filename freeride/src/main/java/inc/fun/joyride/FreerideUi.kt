@@ -1,7 +1,9 @@
 package inc.`fun`.joyride
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -12,8 +14,13 @@ import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import inc.`fun`.joyride.agent.*
 import inc.`fun`.joyride.agent.engine.AgentPhase
+import inc.`fun`.joyride.agent.memory.BackupDocuments
+import inc.`fun`.joyride.agent.memory.MemoryAutoBackup
+import inc.`fun`.joyride.agent.memory.MemoryBackup
+import inc.`fun`.joyride.agent.memory.PersonalMemory
 import inc.`fun`.joyride.art.*
 import inc.`fun`.joyride.wake.WakeEngine
 import inc.`fun`.joyride.wake.WakeNames
@@ -47,6 +54,90 @@ internal class FreerideUi(
     private var provider = AgentSettings.provider(host)
 
     private var update: (Boolean, Boolean, String) -> Unit = { _, _, _ -> }
+    private var backupMessage = ""
+    private var pendingBackupPassphrase: String? = null
+    private var pendingRestorePassphrase: String? = null
+    private val backupCreate = host.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val passphrase = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null || passphrase == null) {
+            if (passphrase != null) finishMemoryBackup("Backup cancelled.")
+            return@registerForActivityResult
+        }
+        runMemoryBackup("Could not save the backup file. Try another location.") {
+            val entries = PersonalMemory.store(host).listAllForManagement()
+            val created = MemoryBackup.create(entries, passphrase)
+            val resolver = host.contentResolver
+            BackupDocuments.write(resolver, uri, created.bytes)
+            val auto = MemoryAutoBackup(host)
+            val armed = BackupDocuments.persistAccess(resolver, uri, write = true) &&
+                runCatching {
+                    auto.arm(uri, BackupDocuments.displayName(resolver, uri), created.key, created.salt, created.iterations)
+                }.isSuccess
+            buildString {
+                append("Encrypted backup saved (${entries.size} ${if (entries.size == 1) "memory" else "memories"}).")
+                append(
+                    if (armed) " Auto-backup is on, so memory changes update this file automatically."
+                    else " Auto-backup could not stay connected to this location; back up again to refresh the file.",
+                )
+            }
+        }
+    }
+    private val backupOpen = host.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val passphrase = pendingRestorePassphrase
+        pendingRestorePassphrase = null
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null || passphrase == null) {
+            if (passphrase != null) finishMemoryBackup("Restore cancelled.")
+            return@registerForActivityResult
+        }
+        runMemoryBackup("Could not read that backup file. Try another file.") {
+            val resolver = host.contentResolver
+            val bytes = BackupDocuments.read(resolver, uri)
+            when (val read = MemoryBackup.read(bytes, passphrase)) {
+                is MemoryBackup.ReadResult.Failure -> read.message
+                is MemoryBackup.ReadResult.Ok -> {
+                    val store = PersonalMemory.store(host)
+                    val restored = store.restoreForManagement(read.payload.entries)
+                    val auto = MemoryAutoBackup(host)
+                    var armed = false
+                    if (BackupDocuments.persistAccess(resolver, uri, write = true)) {
+                        armed = runCatching {
+                            auto.arm(
+                                uri,
+                                BackupDocuments.displayName(resolver, uri),
+                                read.key,
+                                read.salt,
+                                read.iterations,
+                                lastBackupAt = 0L,
+                            )
+                            auto.mirrorNow(store.listAllForManagement())
+                        }.isSuccess
+                    }
+                    buildString {
+                        when {
+                            restored.added + restored.updated == 0 && restored.unchanged > 0 ->
+                                append("Memories on this phone already match the backup.")
+                            restored.added + restored.updated == 0 ->
+                                append("No memories to restore from that backup.")
+                            else -> {
+                                append("Restored ${restored.added + restored.updated} of ${restored.total} ${if (restored.total == 1) "memory" else "memories"}")
+                                append(" (${restored.added} new, ${restored.updated} updated).")
+                            }
+                        }
+                        if (restored.unchanged > 0 && restored.added + restored.updated > 0) {
+                            append(" ${restored.unchanged} kept as newer on this phone.")
+                        }
+                        if (restored.skipped > 0) {
+                            append(" ${restored.skipped} invalid ${if (restored.skipped == 1) "entry was" else "entries were"} skipped.")
+                        }
+                        if (armed) append(" Auto-backup is on for this file.")
+                    }
+                }
+            }
+        }
+    }
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             when {
@@ -666,8 +757,35 @@ internal class FreerideUi(
         }
         put(tempSwitch, 12)
         put(label("When enabled, the next session runs with personal memory completely disabled, then resets automatically.", 14), 6)
-        space()
         put(host.pill("Manage memories") { show(Page.MEMORY_MANAGE) }, 22)
+        put(label("Backup & restore", 18, ink), 32)
+        put(label("Save an encrypted backup file to a place you choose. After uninstalling and reinstalling Freeride, restore that file with your passphrase. Freeride cannot recover a forgotten passphrase, and only the file plus passphrase can bring memories back.", 14))
+        val auto = MemoryAutoBackup(host)
+        if (auto.isEnabled()) {
+            put(label("Auto-backup: on · ${auto.documentName()}", 14, accent), 10)
+            if (auto.lastError().isNotBlank()) {
+                put(label("The last automatic update failed. The file may have been moved or deleted — back up again to reconnect it.", 13), 4)
+            }
+        }
+        if (backupMessage.isNotBlank()) {
+            put(label(backupMessage, 14, accent).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }, 10)
+        }
+        put(host.pill("Back up memories", false) { promptBackup() }, 12)
+        put(host.pill("Restore from backup", false) { promptRestore() }, 10)
+        if (auto.isEnabled()) {
+            put(host.pill("Turn off auto-backup", false) {
+                AlertDialog.Builder(host)
+                    .setTitle("Turn off auto-backup?")
+                    .setMessage("Freeride will stop updating ${auto.documentName()}. The backup file stays where it is, so you can still restore it later with your passphrase.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Turn off") { _, _ ->
+                        auto.disable()
+                        finishMemoryBackup("Auto-backup turned off. The backup file was not deleted.")
+                    }.show()
+            }, 10)
+        }
     }
 
     /**
@@ -675,11 +793,7 @@ internal class FreerideUi(
      * PersonalMemoryStore, and all values stay masked by default.
      */
     private fun LinearLayout.manageMemories() {
-        val store = inc.`fun`.joyride.agent.memory.PersonalMemoryStore(
-            inc.`fun`.joyride.agent.memory.KeystoreMemoryBackend(
-                java.io.File(host.filesDir, "personal_memory.enc"),
-            ),
-        )
+        val store = PersonalMemory.store(host)
         var entries = runCatching { store.listAllForManagement() }.getOrDefault(emptyList())
         val revealed = HashSet<String>()
         var query = ""
@@ -837,6 +951,122 @@ internal class FreerideUi(
                     renderList()
                 }.show()
         }, 10)
+    }
+
+    private fun finishMemoryBackup(message: String) {
+        backupMessage = message
+        if (page == Page.MEMORY) show(Page.MEMORY)
+    }
+
+    private fun runMemoryBackup(failure: String, work: () -> String) {
+        backupMessage = "Working…"
+        if (page == Page.MEMORY) show(Page.MEMORY)
+        MemoryAutoBackup.submit {
+            val message = runCatching(work).getOrElse { failure }
+            if (!host.isDestroyed) host.runOnUiThread { finishMemoryBackup(message) }
+        }
+    }
+
+    private fun promptBackup() {
+        val entries = runCatching { PersonalMemory.store(host).listAllForManagement() }.getOrDefault(emptyList())
+        if (entries.isEmpty()) {
+            finishMemoryBackup("No memories to back up yet. Add one under Manage memories first.")
+            return
+        }
+        val form = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(20), host.dp(8), host.dp(20), host.dp(4))
+        }
+        form.addView(label("Create a passphrase (at least ${MemoryBackup.MIN_PASSPHRASE_CHARS} characters) to encrypt the backup. You need it to restore memories after uninstalling or on a new phone. Freeride cannot recover a forgotten passphrase.", 13).apply {
+            gravity = Gravity.START
+        }, LinearLayout.LayoutParams(-1, -2))
+        val pass = field("Passphrase", "", true)
+        val confirm = field("Confirm passphrase", "", true)
+        form.addView(pass, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(12) })
+        form.addView(confirm, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(10) })
+        val dialog = AlertDialog.Builder(host)
+            .setTitle("Back up memories")
+            .setView(ScrollView(host).apply { addView(form) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Choose file", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val password = pass.text.toString()
+                when {
+                    password.length < MemoryBackup.MIN_PASSPHRASE_CHARS ->
+                        pass.error = "Use at least ${MemoryBackup.MIN_PASSPHRASE_CHARS} characters"
+                    password != confirm.text.toString() ->
+                        confirm.error = "Passphrases do not match"
+                    else -> {
+                        pendingBackupPassphrase = password
+                        dialog.dismiss()
+                        launchBackupCreate()
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun promptRestore() {
+        val form = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(20), host.dp(8), host.dp(20), host.dp(4))
+        }
+        form.addView(label("Choose an encrypted Freeride backup file and enter the passphrase you used to create it. Memories already on this phone are kept when they are newer than the backup copy.", 13).apply {
+            gravity = Gravity.START
+        }, LinearLayout.LayoutParams(-1, -2))
+        val pass = field("Backup passphrase", "", true)
+        form.addView(pass, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(12) })
+        val dialog = AlertDialog.Builder(host)
+            .setTitle("Restore from backup")
+            .setView(ScrollView(host).apply { addView(form) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Choose file", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val password = pass.text.toString()
+                if (password.isEmpty()) {
+                    pass.error = "Enter the backup passphrase"
+                } else {
+                    pendingRestorePassphrase = password
+                    dialog.dismiss()
+                    launchBackupOpen()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun launchBackupCreate() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, MemoryBackup.DEFAULT_FILE_NAME)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try {
+            backupCreate.launch(intent)
+        } catch (_: Exception) {
+            pendingBackupPassphrase = null
+            finishMemoryBackup("This phone has no file picker app to save the backup.")
+        }
+    }
+
+    private fun launchBackupOpen() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try {
+            backupOpen.launch(intent)
+        } catch (_: Exception) {
+            pendingRestorePassphrase = null
+            finishMemoryBackup("This phone has no file picker app to open the backup.")
+        }
     }
 
     private fun LinearLayout.about() {

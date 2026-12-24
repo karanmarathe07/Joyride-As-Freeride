@@ -313,11 +313,7 @@ class AgentForeground : Service() {
             val memEnabled = AgentSettings.memoryEnabled(applicationContext) && !tempDisabled
             // Strictly lazy: no Keystore, file, or database access happens here.
             val personalMemory = if (memEnabled) {
-                inc.`fun`.joyride.agent.memory.PersonalMemoryStore(
-                    inc.`fun`.joyride.agent.memory.KeystoreMemoryBackend(
-                        java.io.File(applicationContext.filesDir, "personal_memory.enc"),
-                    ),
-                )
+                inc.`fun`.joyride.agent.memory.PersonalMemory.store(applicationContext)
             } else null
             var executorRef: ActionExecutor? = null
             val memory = TaskMemory(
