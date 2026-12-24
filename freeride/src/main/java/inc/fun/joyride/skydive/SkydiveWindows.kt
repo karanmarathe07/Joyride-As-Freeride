@@ -24,7 +24,7 @@ class SkydiveWindows : AccessibilityService() {
     }
     override fun onServiceConnected() {
         instance = this
-        MainActivity.update()
+        MainActivity.update("")
         WakeEngine.syncIsland(this)
     }
     override fun onUnbind(intent: Intent): Boolean {
@@ -40,7 +40,9 @@ class SkydiveWindows : AccessibilityService() {
         super.onConfigurationChanged(newConfig)
         WakeEngine.syncIsland(this)
     }
-    override fun onInterrupt() { AgentForeground.active?.end() }
+    // The system also calls onInterrupt when another accessibility client (e.g. UiAutomation)
+    // connects. Never end the user's session here; sessions end from Stop or screen sharing.
+    override fun onInterrupt() = Unit
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val active = AgentForeground.active ?: return
         // Touches on Joyride's own overlay/settings must not count as user interruptions.

@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private val live get() = AgentForeground.active != null
     private val controls by lazy { ComponentName(this, SkydiveWindows::class.java) }
     private val controlsEnabled get() = SkydiveWindows.instance != null || isServiceEnabled(contentResolver, controls)
+    private val controlsConnected get() = SkydiveWindows.instance != null
     private var pendingStart = false
     private var wakeLaunch = false
     private lateinit var ui: FreerideUi
@@ -72,11 +73,21 @@ class MainActivity : ComponentActivity() {
         try {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 .putExtra(":settings:fragment_args_key", controls.flattenToString()))
-            Toast.makeText(this, "Turn on ${getString(R.string.controls_name)}.", Toast.LENGTH_LONG).show()
+            val hint = message.ifBlank { "Turn on ${getString(R.string.controls_name)}." }
+            Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "Open Accessibility in Android Settings.", Toast.LENGTH_LONG).show()
         }
     }
+
+    private fun controlsDisconnectedMessage(): String =
+        if (isServiceEnabled(contentResolver, controls)) {
+            // After an app update or a system kill, ColorOS can keep the service listed as "On"
+            // while it is not bound; toggling it off and on reconnects it.
+            "${getString(R.string.controls_name)} is on but not connected. Turn it off and on again in Accessibility settings."
+        } else {
+            "Turn on ${getString(R.string.controls_name)} in Accessibility settings first."
+        }
 
     private fun openUrl(url: String) {
         try {
@@ -109,8 +120,8 @@ class MainActivity : ComponentActivity() {
             refresh()
             return false
         }
-        if (!controlsEnabled) {
-            message = "Turn on Freeride Controls in Accessibility settings first."
+        if (!controlsConnected) {
+            message = controlsDisconnectedMessage()
             refresh()
             openAccessibility()
             return false
@@ -180,7 +191,7 @@ class MainActivity : ComponentActivity() {
                 WakeEngine.onSessionHalted(this)
             }
         } else if (result == Activity.RESULT_OK && SkydiveWindows.instance == null) {
-            message = "FreeRide Controls disconnected. Reconnect it in Accessibility settings."
+            message = controlsDisconnectedMessage()
             WakeEngine.onSessionHalted(this)
         } else {
             // Consent cancelled. Resume listening if it is still on.
