@@ -86,6 +86,10 @@ object AgentSettings {
     fun setModel(context: Context, providerId: String, value: String) =
         prefs(context).edit().putString("model_$providerId", value.trim()).apply()
 
+    /** Explicitly saved model ID only; blank when the provider default is in use. */
+    fun savedModel(context: Context, providerId: String): String =
+        prefs(context).getString("model_$providerId", "").orEmpty().trim()
+
     fun answerOnly(context: Context): Boolean = prefs(context).getBoolean("answer_only", false)
     fun setAnswerOnly(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("answer_only", value).apply()

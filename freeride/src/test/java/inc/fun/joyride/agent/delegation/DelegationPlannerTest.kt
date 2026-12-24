@@ -57,6 +57,9 @@ class DelegationPlannerTest {
         assertEquals(DelegationPlanner.DEFAULT_GEMINI_MODEL, DelegationPlanner.restModel("gemini", "gemini-live-1"))
         assertEquals(DelegationPlanner.DEFAULT_GEMINI_MODEL, DelegationPlanner.restModel("gemini", "gemini-3.1-flash-live-preview"))
         assertEquals("gemini-4-hydrogen", DelegationPlanner.restModel("gemini", "gemini-4-hydrogen"))
+        // Tier-2 Gemini default is the low-latency free lite model.
+        assertEquals("gemini-3.5-flash-lite", DelegationPlanner.DEFAULT_GEMINI_MODEL)
+        assertEquals("gemini-3.5-flash-lite", DelegationPlanner.restModel("gemini", ""))
     }
 
     @Test fun openRouterAutoRouterAndNonFreeModelsAreReplaced() {

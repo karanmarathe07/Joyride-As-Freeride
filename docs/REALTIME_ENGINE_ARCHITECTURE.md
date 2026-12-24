@@ -93,9 +93,13 @@ local fast path and never let the helper touch the phone.
 
 - **Planner (`DelegationPlanner`)**: builds the fallback chain `Gemini REST → Groq → OpenRouter`
   from saved keys only; a preferred provider (settings: auto/gemini/groq/openrouter) moves first
-  while the rest remain fallbacks. Live-only Gemini model names are replaced with the REST
-  default (`gemini-3.8-flash`); OpenRouter auto-router and non-`:free` models are replaced with a
-  pinned `:free` default; a blank Gemini REST key falls back to the shared Gemini Live key.
+  while the rest remain fallbacks. Tier-2 resolves explicitly saved models only, so unsaved
+  providers use the low-latency defaults (`gemini-3.5-flash-lite`, `qwen/qwen3.8-27b`,
+  `google/gemma-4-31b-it:free`); live-only Gemini model names are replaced with the REST default;
+  OpenRouter auto-router and non-`:free` models are replaced with the pinned `:free` default; a
+  blank Gemini REST key falls back to the shared Gemini Live key. `gemini-3.5-flash-lite` was
+  chosen for Tier 2 after on-device probes showed it answering in ~0.6–1.7 s while
+  `gemini-3.8-flash` repeatedly hit HTTP 503/timeouts under free-tier load.
 - **Quota governor (`FreeQuotaGovernor`)**: pure Kotlin with injectable clock. Sliding 60 s
   windows for RPM and TPM (Groq 10 RPM / 100 RPD / 8K TPM), fixed UTC-day buckets for RPD,
   per-provider cooldown after a 429 `Retry-After` (parsed by `ModelClient`) or auth/misconfig/
@@ -104,7 +108,7 @@ local fast path and never let the helper touch the phone.
   `context`/notes ≤ 900, redacted screen text ≤ 4200, objective ≤ 300) and `max_tokens` 600, so a
   request stays around 2.5K tokens including output — inside Groq's 8K TPM window.
 - **Delegator (`ReasoningDelegator`)**: runs each attempt on `Dispatchers.IO` with a per-attempt
-  cap (3.5 s) and total deadline (5.5 s); skips/penalises providers on quota, 429, auth,
+  cap (4.5 s) and total deadline (6.0 s); skips/penalises providers on quota, 429, auth,
   misconfig, timeout or empty reply and falls through the chain. Returns advice text only in a
   JSON tool payload (`ok, status, answer, mode, provider, model, elapsedMs, note`). Total failure
   returns `ok=false` with `timeout` / `quota_exhausted` / `unavailable`, and the Live model

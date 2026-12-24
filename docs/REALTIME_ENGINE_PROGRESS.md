@@ -48,7 +48,7 @@ Implemented the free-tier two-tier realtime path on top of the existing Live eng
 
 - **Tier 2 `delegate_reasoning`**: new Live tool (28 tools total) backed by `ReasoningDelegator`
   in `agent/delegation` — free REST fallback chain Gemini REST → Groq → OpenRouter `:free`,
-  text-only (redacted screen text + notes, no images), bounded 5.5 s total / 3.5 s per attempt,
+  text-only (redacted screen text + notes, no images), bounded 6 s total / 4.5 s per attempt,
   runs outside `toolMutex`, cancels on barge-in / local stop / `toolCallCancellation`, returns
   advice text only (the Live model still owns every phone action). Skips Live model names and
   `openrouter/free`, falls back to `key_gemini_live` for Gemini REST, and falls through on
@@ -68,9 +68,17 @@ Implemented the free-tier two-tier realtime path on top of the existing Live eng
   updated `LiveProtocolTest` (28 tools, slim catalog/prompt) and `RealtimeMetricsTest`.
   `:freeride:testDebugUnitTest` — **337 tests, 0 failures**; `:freeride:assembleDebug` and
   `:freeride:compileDebugAndroidTestKotlin` succeed.
-- **Not yet verified on device**: live delegation round-trip, real provider quotas/latency, UI
-  disclosure layout, cancellation during a real barge-in. Safe-revert harness (Tier 0) is still
-  only planned in `freeride-safe-revert-plan.md`.
+- **On-device Tier-2 latency (2026-12-24, CPH2357, Gemini free key via `key_gemini_live`)**:
+  opt-in instrumentation `DelegationDeviceLatencyTest` (`-e runLatencyTest true`) ran the real
+  chain with `gemini-3.5-flash-lite`: math answer 1707 ms (correct), plan compare 1153 ms,
+  check missing 1237 ms — all `ok`, including ~1.2–1.7 s cold first call. A warm probe answered
+  in 633 ms. Initial probes on `gemini-3.8-flash` hit 503/timeouts and `gemini-4-hydrogen` /
+  `gemini-3.6-flash` timed out at 12 s, so Tier-2's unsaved Gemini default is now
+  `gemini-3.5-flash-lite` and the per-attempt/total caps were raised to 4.5 s / 6.0 s; explicit
+  saved Gemini REST models are still respected.
+- **Still not verified on device**: full Live voice session latency, UI disclosure layout,
+  cancellation during a real barge-in. Safe-revert harness (Tier 0) is still only planned in
+  `freeride-safe-revert-plan.md`.
 
 ## Verification performed in this environment
 

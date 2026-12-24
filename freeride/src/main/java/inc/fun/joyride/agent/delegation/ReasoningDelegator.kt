@@ -53,8 +53,9 @@ internal class ReasoningDelegator(
     },
 ) {
     companion object {
-        const val DEFAULT_TIMEOUT_MS = 5_500L
-        const val DEFAULT_ATTEMPT_TIMEOUT_MS = 3_500L
+        // Bounded ~6 s total; a cold first call can take ~5 s, warm calls are sub-second.
+        const val DEFAULT_TIMEOUT_MS = 6_000L
+        const val DEFAULT_ATTEMPT_TIMEOUT_MS = 4_500L
         private const val DEFAULT_429_COOLDOWN_MS = 20_000L
         private const val AUTH_COOLDOWN_MS = 120_000L
         private const val MISCONFIG_COOLDOWN_MS = 30_000L

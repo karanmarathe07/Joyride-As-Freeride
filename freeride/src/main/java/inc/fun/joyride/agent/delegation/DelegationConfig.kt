@@ -19,10 +19,12 @@ internal object DelegationConfig {
             Providers.GROQ.id to AgentSettings.apiKey(context, Providers.GROQ.id),
             Providers.OPENROUTER.id to AgentSettings.apiKey(context, Providers.OPENROUTER.id),
         )
+        // Use explicitly saved models only so the Tier-2 Gemini default stays the low-latency
+        // lite model even when the REST agent's provider default is a heavier model.
         val models = mapOf(
-            Providers.GEMINI.id to AgentSettings.model(context, Providers.GEMINI.id),
-            Providers.GROQ.id to AgentSettings.model(context, Providers.GROQ.id),
-            Providers.OPENROUTER.id to AgentSettings.model(context, Providers.OPENROUTER.id),
+            Providers.GEMINI.id to AgentSettings.savedModel(context, Providers.GEMINI.id),
+            Providers.GROQ.id to AgentSettings.savedModel(context, Providers.GROQ.id),
+            Providers.OPENROUTER.id to AgentSettings.savedModel(context, Providers.OPENROUTER.id),
         )
         return DelegationPlanner.chain(keys, models, AgentSettings.delegationProvider(context))
     }

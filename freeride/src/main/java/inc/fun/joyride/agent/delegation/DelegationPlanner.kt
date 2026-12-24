@@ -16,7 +16,9 @@ data class DelegationTarget(
  */
 object DelegationPlanner {
     const val AUTO = "auto"
-    const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+    // Low-latency free model: on-device probes showed gemini-3.5-flash-lite answering in ~0.6 s
+    // warm while gemini-3.8-flash repeatedly hit 503/timeouts under free-tier load.
+    const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
     const val DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
     const val DEFAULT_OPENROUTER_MODEL = "google/gemma-4-31b-it:free"
     val order: List<String> = listOf("gemini", "groq", "openrouter")
